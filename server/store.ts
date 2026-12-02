@@ -1,6 +1,6 @@
 import { randomUUID } from "node:crypto";
-import { mkdir, readFile, rename, writeFile } from "node:fs/promises";
-import { join } from "node:path";
+import { mkdir, readFile, rename, rm, writeFile } from "node:fs/promises";
+import { dirname, join } from "node:path";
 import type { Bot, Profile } from "../shared/bots";
 import { syncMentions } from "./bot-mentions.ts";
 import { createSerialQueue } from "./serial-queue.ts";
@@ -34,11 +34,16 @@ function defaultBots(): Assistant[] {
 export function createStore(root: string, seedOnRead = true) {
   const file = join(root, "assistants.json");
   const serialized = createSerialQueue();
-  async function save(bots: Assistant[]) {
+  async function save(bots: Assistant[], signal?: AbortSignal) {
     await mkdir(root, { recursive: true, mode: 0o700 });
     const draft = file + ".tmp";
-    await writeFile(draft, JSON.stringify(bots, null, 2), { mode: 0o600 });
-    await rename(draft, file);
+    try {
+      await writeFile(draft, JSON.stringify(bots, null, 2), { mode: 0o600, signal });
+      signal?.throwIfAborted();
+      await rename(draft, file);
+    } finally {
+      await rm(draft, { force: true }).catch(() => {});
+    }
   }
   async function readSaved(): Promise<Assistant[] | null> {
     try {
@@ -86,12 +91,26 @@ export function createStore(root: string, seedOnRead = true) {
     get: (id: string) => serialized(async () => find(await read(), id)),
     workspace,
     syncMentions: () => serialized(async () => sync(await read())),
-    create: (profile: Pick<Profile, "name"> & Partial<Profile> & { memoryEnabled?: boolean }) => mutate((bots) => {
+    create: (
+      profile: Pick<Profile, "name"> & Partial<Profile> & { memoryEnabled?: boolean },
+      { prepare, signal }: { prepare?: (workspace: string) => Promise<void>; signal?: AbortSignal } = {},
+    ) => serialized(async () => {
+      signal?.throwIfAborted();
+      const bots = await read();
       const bot: Assistant = { ...newProfile(profile),
         memoryEnabled: profile.memoryEnabled ?? true, id: randomUUID(), primary: false, agentId: null, history: [] };
-      bots.push(bot);
+      try {
+        await prepare?.(workspace(bot.id));
+        signal?.throwIfAborted();
+        bots.push(bot);
+        await save(bots, signal);
+      } catch (error) {
+        if (prepare) await rm(dirname(workspace(bot.id)), { recursive: true, force: true });
+        throw error;
+      }
+      await sync(bots);
       return bot;
-    }, true),
+    }),
     update: (id: string, profile: Partial<Profile> & { memoryEnabled?: boolean }) => mutate((bots) => Object.assign(find(bots, id), profile), profile.name !== undefined),
     remove: (id: string) => mutate((bots) => {
       const bot = find(bots, id);

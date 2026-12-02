@@ -13,6 +13,7 @@ import { listAgentOptions, preferredAgentConfig, resolveBotConfig, selectAgentCo
 import { createMemoryStore } from "./server/memory";
 import { EXTRACTOR_METADATA_KEY, extractTurnMemories } from "./server/memory-extractor";
 import { createStore, type Assistant } from "./server/store";
+import { botImportErrors, importBot } from "./server/bot-import";
 import { createSkills } from "./server/skills";
 import { applyTaskChange, editTask, finishedScheduleRuns, localDaemon, moveTasks, previewTaskChange, removeTasks,
   TaskRunFailedError, updateTaskPermissions } from "./server/schedules";
@@ -33,6 +34,7 @@ type ScheduledRun = z.infer<typeof runnerSchema>;
 
 type Paseo = Parameters<Parameters<PluginServerContext["addHook"]>[1]>[1]["paseo"];
 const readableErrors = new Set([
+  ...botImportErrors,
   "ASSISTANT_NOT_FOUND", "AGENT_NOT_FOUND", "MEMORY_NOT_FOUND", "MEMORY_CONFLICT", "MEMORY_ID_REQUIRED", "INVALID_EXPIRES_AT", "SKILL_EXISTS", "SKILL_USER_OWNED", "SKILL_NO_HISTORY",
   "SKILL_NOT_FOUND", "INVALID_SKILL_NAME", "INVALID_SKILL_SOURCE", "NO_SKILLS_FOUND", "AMBIGUOUS_SKILL_SOURCE",
   "INVALID_SKILL_RESOURCE", "TOO_MANY_SKILLS", "TASK_NOT_FOUND", "TASK_OPERATION_FAILED",
@@ -805,7 +807,7 @@ export default function contribute(server: PluginServerContext) {
         const result = await forwardToHost(input.hostId, input) as Awaited<ReturnType<typeof execute>>;
         if (!("error" in result && result.error)) {
           switch (input.op) {
-            case "create": case "delete": case "open": case "viewed": notify(); break;
+            case "create": case "import": case "delete": case "open": case "viewed": notify(); break;
             case "update": notify({ id: input.id, hostId: input.hostId, area: "profile" }); break;
             case "memory":
               if (input.change.action !== "list") notify({ id: input.id, hostId: input.hostId, area: "details" });
@@ -838,6 +840,11 @@ export default function contribute(server: PluginServerContext) {
         if (input.op === "create") {
           if (input.profile.agentConfig) await resolveBotConfig(paseo.providers, await dataPath, input.profile.agentConfig);
           const bot = await store.create(input.profile);
+          notify();
+          return { bot };
+        }
+        if (input.op === "import") {
+          const bot = await importBot(store, input.link);
           notify();
           return { bot };
         }
@@ -913,7 +920,7 @@ export default function contribute(server: PluginServerContext) {
         return { error: errorCode(error) };
       }
     }
-    if (input.op === "list" || input.op === "get" || input.op === "viewed" || input.op === "agent-options" ||
+    if (input.op === "list" || input.op === "get" || input.op === "viewed" || input.op === "agent-options" || input.op === "import" ||
         (input.op === "memory" && input.change.action === "list") ||
         (input.op === "tasks" && (input.change.action === "list" || input.change.action === "run")) ||
         (input.op === "skills" && (input.change.action === "list" || input.change.action === "preview"))) return execute();

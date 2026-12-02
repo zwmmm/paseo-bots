@@ -125,8 +125,9 @@ export function Button({ theme, label, onPress, icon, primary, danger, disabled,
   );
 }
 
-export function ActionBar({ leading, children }: { leading?: ReactNode; children: ReactNode }) {
-  return <View style={{ ...wrapRow, justifyContent: leading ? "space-between" : "flex-end", paddingTop: 8 }}>
+export function ActionBar({ leading, children, alignBottom }: { leading?: ReactNode; children: ReactNode; alignBottom?: boolean }) {
+  return <View style={{ ...wrapRow, alignItems: alignBottom ? "flex-end" : wrapRow.alignItems,
+    justifyContent: leading ? "space-between" : "flex-end", paddingTop: 8 }}>
     {leading && <View style={wrapRow}>{leading}</View>}
     <View style={{ ...wrapRow, justifyContent: "flex-end", marginLeft: "auto" }}>{children}</View>
   </View>;
@@ -147,23 +148,35 @@ export function ConfirmDelete({ theme, data, title, onCancel, onDelete }: {
   </View>;
 }
 
-export function Field({ theme, label, placeholder, value, onChangeText, multiline, code, maxLength }: {
+export function Field({ theme, label, placeholder, value, onChangeText, multiline, code, maxLength,
+  autoFocus, editable, keyboardType, onSubmitEditing, invalid, icon, describedBy, hideLabel }: {
   theme: Theme; label: string; value: string; onChangeText(value: string): void;
   placeholder?: string; multiline?: boolean; code?: boolean; maxLength?: number;
+  autoFocus?: boolean; editable?: boolean; keyboardType?: "url"; onSubmitEditing?(): void;
+  invalid?: boolean; icon?: string; describedBy?: string; hideLabel?: boolean;
 }) {
   const { fontFamily, fontSize, target } = useUiMetrics();
   return (
     <View style={{ gap: 8 }}>
-      <ModalText theme={theme} strong size="caption">{label}</ModalText>
-      <TextInput accessibilityLabel={label} value={value} onChangeText={onChangeText} multiline={multiline}
-        placeholder={placeholder} placeholderTextColor={theme.colors.foregroundMuted}
-        autoCapitalize={code ? "none" : "sentences"} autoCorrect={!code} textAlignVertical={multiline ? "top" : "center"}
-        maxLength={maxLength} style={{
-          borderColor: theme.colors.border, borderWidth: 1, borderRadius: 8,
-          minHeight: multiline ? Math.max(96, Math.ceil(fontSize * 6)) : Math.max(target, 36),
-          paddingHorizontal: 12, paddingVertical: 8, color: theme.colors.foreground, backgroundColor: theme.colors.surface0,
-          fontFamily, fontSize, lineHeight: Math.ceil(fontSize * 1.5),
-        }} />
+      {!hideLabel && <ModalText theme={theme} strong size="caption">{label}</ModalText>}
+      <View>
+        <TextInput accessibilityLabel={label} value={value} onChangeText={onChangeText} multiline={multiline}
+          autoFocus={autoFocus} editable={editable} keyboardType={keyboardType} inputMode={keyboardType}
+          autoComplete={keyboardType === "url" ? "off" : undefined} spellCheck={keyboardType === "url" ? false : undefined}
+          onSubmitEditing={onSubmitEditing}
+          aria-invalid={invalid} aria-describedby={describedBy} returnKeyType={onSubmitEditing ? "go" : undefined}
+          placeholder={placeholder} placeholderTextColor={theme.colors.foregroundMuted}
+          autoCapitalize={code ? "none" : "sentences"} autoCorrect={!code} textAlignVertical={multiline ? "top" : "center"}
+          maxLength={maxLength} style={{
+            borderColor: invalid ? theme.colors.statusDanger : theme.colors.border, borderWidth: 1, borderRadius: 8,
+            minHeight: multiline ? Math.max(96, Math.ceil(fontSize * 6)) : Math.max(target, 36),
+            paddingHorizontal: 12, paddingStart: icon ? 36 : 12, paddingVertical: 8, color: theme.colors.foreground, backgroundColor: theme.colors.surface0,
+            fontFamily, fontSize, lineHeight: Math.ceil(fontSize * 1.5),
+          }} />
+        {icon && <View pointerEvents="none" aria-hidden style={{ position: "absolute", start: 12, top: 0, bottom: 0, justifyContent: "center" }}>
+          <Icon name={icon} size={16} color={theme.colors.foregroundMuted} />
+      </View>}
+      </View>
     </View>
   );
 }

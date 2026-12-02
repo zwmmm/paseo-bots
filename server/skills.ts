@@ -51,6 +51,12 @@ function metadata(markdown: string) {
   return { id: field("name"), description: field("description"), body: markdown.slice(header?.[0].length ?? 0).trim(), document };
 }
 
+export function readLocalSkill(markdown: string): Skill | null {
+  const { id, description, body, document } = metadata(markdown);
+  if (document.errors.length || !validName.test(id) || id.length > 64) return null;
+  return { id, description, body, enabled: true, source: "local" };
+}
+
 async function discover(path: string, depth = 0): Promise<string[]> {
   if (depth > 8) return [];
   if (!(await lstat(path)).isDirectory()) throw new Error("INVALID_SKILL_SOURCE");
@@ -223,35 +229,36 @@ export function createSkills(workspace: string, protectedRoot?: string) {
     };
     return { preview, revision: await readFile(join(path, "SKILL.md"), "utf8") };
   }
-  function importSkills(source: string, selected?: string[], revision?: string) {
-    return withSource(source, protectedRoot, revision, async (items) => {
-      const picked = pickSkills(items, selected);
-      for (const { skill } of picked) if (await locate(skill.id)) throw new Error("SKILL_EXISTS");
-      await ensureDestination(activePath);
-      const stage = await mkdtemp(join(dirname(workspace), "skill-import-"));
-      const moved: string[] = [];
-      try {
-        for (const { path, skill } of picked) {
-          await cp(path, join(stage, skill.id), { recursive: true, filter: async (entry) => {
-            if (entry.split("/").at(-1) === ".git") return false;
-            const stat = await lstat(entry);
-            if (!stat.isDirectory() && !stat.isFile()) throw new Error("INVALID_SKILL_RESOURCE");
-            return true;
-          } });
-        }
-        for (const { skill } of picked) {
-          const { source: origin, url, revision } = skill;
-          await saveSource(skill.id, { source: origin, url, revision });
-          await rename(join(stage, skill.id), join(activePath, skill.id));
-          moved.push(skill.id);
-        }
-      } catch (error) {
-        await Promise.all(moved.map((id) => rm(join(activePath, id), { recursive: true, force: true })));
-        throw error;
-      } finally {
-        await rm(stage, { recursive: true, force: true });
+  async function copyImported(picked: { path: string; skill: Skill }[]) {
+    for (const { skill } of picked) if (await locate(skill.id)) throw new Error("SKILL_EXISTS");
+    await ensureDestination(activePath);
+    const stage = await mkdtemp(join(dirname(workspace), "skill-import-"));
+    const moved: string[] = [];
+    try {
+      for (const { path, skill } of picked) {
+        await cp(path, join(stage, skill.id), { recursive: true, filter: async (entry) => {
+          if (entry.split("/").at(-1) === ".git") return false;
+          const stat = await lstat(entry);
+          if (!stat.isDirectory() && !stat.isFile()) throw new Error("INVALID_SKILL_RESOURCE");
+          return true;
+        } });
       }
-    });
+      for (const { skill } of picked) {
+        const { source: origin, url, revision } = skill;
+        await saveSource(skill.id, { source: origin, url, revision });
+        await rename(join(stage, skill.id), join(activePath, skill.id));
+        moved.push(skill.id);
+      }
+    } catch (error) {
+      await Promise.all(moved.map((id) => rm(join(activePath, id), { recursive: true, force: true })));
+      throw error;
+    } finally {
+      await rm(stage, { recursive: true, force: true });
+    }
+  }
+
+  function importSkills(source: string, selected?: string[], revision?: string) {
+    return withSource(source, protectedRoot, revision, (items) => copyImported(pickSkills(items, selected)));
   }
 
   async function restore(id: string, source: "bot" | "user") {
@@ -293,6 +300,7 @@ export function createSkills(workspace: string, protectedRoot?: string) {
       return { id, description: skill.description, body: skill.body, path: join(path, "SKILL.md") };
     },
     commitWrite,
+    copyImported,
     previewWrite: async (input: { id: string; description: string; body: string }, creating: boolean) => {
       const { original, result } = await prepareWrite(input, "bot", creating);
       return { before: original, after: result };

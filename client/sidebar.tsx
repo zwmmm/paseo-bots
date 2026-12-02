@@ -4,6 +4,7 @@ import { Icon, Modal } from "@getpaseo/plugin/client/ui";
 import { AccessibilityInfo, ActivityIndicator, Animated, Easing, Platform, Pressable, Text, View } from "react-native";
 import { BOT_HOST_METADATA_KEY, BOT_METADATA_KEY, type Bot, type ReviewScope } from "../shared/bots";
 import { useAssistantChanges, useAssistantData, useAssistantList, type AssistantData } from "./data";
+import { AddBotMenu, BotImportDialog } from "./bot-import";
 import { AssistantSettings } from "./settings";
 import { Button, Muted, Portrait, Status, row, useUiMetrics, type Theme } from "./ui";
 
@@ -59,13 +60,14 @@ function AnimatedBotTile({ tile, width, reduceMotion, onExited, children }: {
   </Animated.View>;
 }
 
-function SidebarAction({ theme, label, icon, onPress, visible = true }: {
-  theme: Theme; label: string; icon: string; onPress(): void; visible?: boolean;
+function SidebarAction({ theme, label, icon, onPress, visible = true, expanded }: {
+  theme: Theme; label: string; icon: string; onPress(): void; visible?: boolean; expanded?: boolean;
 }) {
   const [focused, setFocused] = useState(false);
   const shown = visible || focused;
   return (
     <Pressable accessibilityRole="button" accessibilityLabel={label} onPress={onPress}
+      accessibilityState={expanded === undefined ? undefined : { expanded }}
       onFocus={() => setFocused(true)} onBlur={() => setFocused(false)}
       pointerEvents={shown ? "auto" : "none"} hitSlop={8} style={({ pressed }) => ({
         width: 28, height: 28, alignItems: "center", justifyContent: "center", borderRadius: 8,
@@ -174,7 +176,7 @@ function AcknowledgeBotResult({ botId, agentId, resultId, hostId, focused, call 
   return null;
 }
 
-export function AssistantSidebar({ theme, host, layout, openScreen, reviewScopes }: PluginSidebarItemProps & {
+export function AssistantSidebar({ theme, host, layout, openScreen, openPopover, reviewScopes }: PluginSidebarItemProps & {
   reviewScopes?: ReadonlyMap<string, Pick<ReviewScope, "draftIds"> & Partial<Pick<ReviewScope, "botId">>>;
 }) {
   const data = useAssistantData();
@@ -187,6 +189,9 @@ export function AssistantSidebar({ theme, host, layout, openScreen, reviewScopes
   const activeHostId = focusedComposer?.agent.metadata[BOT_HOST_METADATA_KEY] ?? host.id;
   const latestOpen = useRef(0);
   const [settings, setSettings] = useState<{ id?: string; hostId?: string; title: string } | null>(null);
+  const [importing, setImporting] = useState(false);
+  const [addMenuOpen, setAddMenuOpen] = useState(false);
+  const compact = layout.compact || layout.platform !== "web";
   const [gridWidth, setGridWidth] = useState(0);
   const [expanded, setExpanded] = useState(false);
   const browser = globalThis as { matchMedia?: (query: string) => { matches: boolean } };
@@ -230,6 +235,12 @@ export function AssistantSidebar({ theme, host, layout, openScreen, reviewScopes
     openScreen({ screenId: "open-chat", params: { agentId: ref.id, serverId: ref.hostId } });
   }
 
+  function addBotMenu(close: () => void) {
+    return <AddBotMenu theme={theme} t={t} compact={compact}
+      onCreate={() => { close(); setSettings({ title: t("add") }); }}
+      onImport={() => { close(); setImporting(true); }} />;
+  }
+
   return <>
     {!settings && focusedComposer && activeBot && unreadAgentId && activeBot.unread &&
       <AcknowledgeBotResult botId={activeBot.id} agentId={unreadAgentId} resultId={activeBot.unread.id}
@@ -238,8 +249,16 @@ export function AssistantSidebar({ theme, host, layout, openScreen, reviewScopes
       <View style={{ ...row, justifyContent: "space-between", marginHorizontal: 8,
         minHeight: Math.max(36, target), paddingLeft: 8, paddingRight: 4, marginBottom: 4 }}>
         <Text style={{ flex: 1, color: theme.colors.foregroundMuted, fontFamily, fontSize: Math.round(fontSize * 12 / 14), fontWeight: "400" }}>{t("assistants")}</Text>
-        <SidebarAction {...{ theme }} label={t("add")} icon="Plus" onPress={() => setSettings({ title: t("add") })} />
+        <SidebarAction {...{ theme }} label={t("addBotMenu")} icon="Plus" expanded={compact ? addMenuOpen : undefined}
+          onPress={() => {
+            if (compact) setAddMenuOpen(!addMenuOpen);
+            else openPopover(({ close }) => addBotMenu(close));
+          }} />
       </View>
+      {compact && addMenuOpen && <View style={{ marginHorizontal: 8, marginBottom: 6, borderWidth: 1,
+        borderColor: theme.colors.border, borderRadius: 8, backgroundColor: theme.colors.surface1 }}>
+        {addBotMenu(() => setAddMenuOpen(false))}
+      </View>}
       {data.error && <View style={{ paddingHorizontal: 16, paddingBottom: 8 }}>
         <Status {...{ theme }} text={data.error} />
       </View>}
@@ -281,6 +300,10 @@ export function AssistantSidebar({ theme, host, layout, openScreen, reviewScopes
         <Button theme={theme} quiet label={t(expanded ? "collapseBots" : "expandBots")} onPress={() => setExpanded(!expanded)} />
       </View>}
     </View>
+    {importing && <BotImportDialog theme={theme} data={data} onClose={() => setImporting(false)} onImported={() => {
+      if (bots.length >= 7) setExpanded(true);
+      void refetch();
+    }} />}
     {settings && <Modal open title={settingsBot ? [settingsBot.name, settingsHostLabel].filter(Boolean).join(" · ") : settings.title}
       icon={settingsBot ? <Portrait bot={settingsBot} size={24} /> : undefined}
       onOpenChange={(open) => { if (!open) setSettings(null); }}>

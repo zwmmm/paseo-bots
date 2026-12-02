@@ -227,6 +227,7 @@ export const assistantRpc = defineRpc({
     z.object({ op: z.literal("agent-options"), id: botId.optional(), hostId: id.optional(), config: botAgentConfig.optional() }),
     z.object({ op: z.literal("list"), local: z.boolean().optional(), knownHostIds: z.array(id).optional() }),
     z.object({ op: z.literal("create"), profile, hostId: id.optional() }),
+    z.object({ op: z.literal("import"), link: z.string(), hostId: id.optional() }),
     z.object({ op: z.literal("update"), id: botId, profile: profile.partial({ name: true }), hostId: id.optional() }),
     z.object({ op: z.literal("get"), id: botId, hostId: id.optional() }),
     z.object({ op: z.literal("delete"), id: botId, hostId: id.optional() }),

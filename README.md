@@ -46,12 +46,6 @@ Add personal bots to the default Paseo sidebar. Each bot has a native Agent chat
 
 Enable plugins on the Paseo host, then install **Paseo Bots** from the plugin catalog. Chat-based management and delegation require Paseo tools in the agent session. Enable **Inject Paseo tools into agents** under the host's **Tools & prompts** settings if needed.
 
-## Hub event tasks
-
-In the Bot's **Tasks** settings, **Event tasks** lists triggers from the host's connected Hub. With trusted execution identity available on both Hub and the daemon, you can bind a single-event trigger that starts a new Agent on that host. Confirm the binding in Settings or in the requesting chat. Hub remains responsible for trigger and delivery management.
-
-For discovery, create an organization API key with the `configuration:validate` and `runs:read` scopes in Hub. On the daemon host, store JSON with fields `origin` (the enrolled Hub origin) and `apiKey` in `<PASEO_HOME>/plugin-data/personal-assistants/hub-read.json`. Restrict the file to the daemon user with mode `0600`. Refresh the list after configuring the key. To include a text summary in the original chat, a running task can pass a short report as the optional output of Hub’s `finish_execution` tool.
-
 ## Local development
 
 Use Node.js 22 and a Paseo host running version 0.17.5 or later. Run these commands from the repository root on that host.

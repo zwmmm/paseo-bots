@@ -62,6 +62,7 @@ export default function contribute(server: PluginServerContext) {
   const reportStore = dataPath.then(createScheduleReportStore);
   const hubBindings = createHubBindings(dataPath);
   const backgroundPaseo = (server as { paseo?: Paseo }).paseo;
+  // Hub bindings require trusted execution identity from the daemon and Hub’s execution-result API.
   const hubCapable = process.env.PASEO_PLUGIN_HOST_HUB_EXECUTION_IDENTITY === "1" && Boolean(backgroundPaseo);
   const hostCache = dataPath.then(createHostCache);
   const memoriesReady = Promise.all([dataPath, ready]).then(([path, store]) => createMemoryStore(path, store));
@@ -869,6 +870,7 @@ export default function contribute(server: PluginServerContext) {
   }
 
   async function hubTriggers(cursor?: string) {
+    if (!hubCapable) return { error: "BOT_EXECUTION_UNAVAILABLE" };
     const { entries, hubUrl, error } = await hubCatalog();
     if (!entries) return { hubUrl, error };
     const start = cursor ? entries.findIndex(({ triggerRef }) => triggerRef === cursor) + 1 : 0;
@@ -880,6 +882,7 @@ export default function contribute(server: PluginServerContext) {
   }
 
   async function listEventTasks(botId: string) {
+    if (!hubCapable) return {};
     const bindings = await hubBindings.list(botId);
     const catalog = await hubCatalog().catch(() => undefined);
     const eventTasks = await Promise.all(bindings.map(async (binding) => {
@@ -897,6 +900,7 @@ export default function contribute(server: PluginServerContext) {
 
   function hubReview(bot: Assistant, agentId: string, action: "bind" | "unbind", target: string, replace?: string): ReviewInput {
     return { kind: "hub.binding", target: action + ":" + target, replace, async prepare() {
+      if (!hubCapable) throw new Error("BOT_EXECUTION_UNAVAILABLE");
       if (action === "unbind") {
         const binding = (await hubBindings.list(bot.id)).find(({ id }) => id === target);
         if (!binding) throw new Error("TRIGGER_NOT_AVAILABLE");
@@ -904,7 +908,6 @@ export default function contribute(server: PluginServerContext) {
           botName: bot.name, originAgentId: binding.originAgentId };
         return { preview, revision: binding.trigger.configurationDigest, apply: () => hubBindings.unbind(bot.id, binding.id) };
       }
-      if (!hubCapable) throw new Error("BOT_EXECUTION_UNAVAILABLE");
       const catalog = await hubCatalog();
       const trigger = catalog.entries?.find(({ triggerRef }) => triggerRef === target);
       if (!trigger) throw new Error(catalog.error ?? "TRIGGER_NOT_AVAILABLE");
@@ -1028,11 +1031,13 @@ export default function contribute(server: PluginServerContext) {
           case "skills": return { skills: await manageSkills(bot.id, input.change, "user") };
           case "tasks":
             if (input.change.action === "list_hub_triggers") {
+              if (!hubCapable) throw new Error("BOT_EXECUTION_UNAVAILABLE");
               const { error, ...result } = await hubTriggers(input.change.cursor);
               return { ...result, ...(error && { hubAccessUnknown: true as const }) };
             }
             if (input.change.action === "list" && input.change.kind === "event") return listEventTasks(bot.id);
             if (input.change.action === "review_hub_bind" || input.change.action === "review_hub_unbind") {
+              if (!hubCapable) throw new Error("BOT_EXECUTION_UNAVAILABLE");
               const change = input.change;
               const binding = change.action === "review_hub_bind";
               if (binding && !bot.agentId) throw new Error("AGENT_NOT_FOUND");
@@ -1044,6 +1049,7 @@ export default function contribute(server: PluginServerContext) {
               return draft.kind === "hub.binding" ? { hubReview: draft } : {};
             }
             if (input.change.action === "resolve_hub_review") {
+              if (!hubCapable) throw new Error("BOT_EXECUTION_UNAVAILABLE");
               const settings = "settings:" + bot.id;
               const result = await (await reviews).resolve(bot.id, settings, input.change.id, input.change.decision);
               if (result.replacement?.kind === "hub.binding") return { hubReview: result.replacement };
@@ -1074,6 +1080,8 @@ export default function contribute(server: PluginServerContext) {
     }
     return serialized(execute);
   });
+
+  const [listTasks, ...mutateTasks] = taskAction.options;
 
   function botTool<Schema extends z.ZodType>(
     name: string, description: string, input: Schema,
@@ -1242,9 +1250,12 @@ export default function contribute(server: PluginServerContext) {
         }
         return proposeReview(paseo, bot.id, agentId, workspaceId, skillReview(bot.id, change, replace));
       }),
-    botTool("bot_tasks", "Manage the current Bot's recurring tasks and Hub trigger bindings. Use list_hub_triggers to discover trigger references. Binding changes require user confirmation. Manage trigger settings and delivery tests in Hub. Use five-field Cron and the user's IANA timezone. For a new task or permission change, ask the user to choose a permission mode and pass it in agent.modeId. Use action permission_modes to list options for the chosen provider before asking the user. Creating a task or changing its permissions in chat requires confirmation. New tasks run with an independent Agent and return results to this chat. Pass replace to revise a pending draft.",
+    botTool("bot_tasks", "Manage the current Bot's recurring tasks. " + (hubCapable ?
+      "Use list_hub_triggers to discover Hub trigger references. Binding changes require user confirmation. Manage trigger settings and delivery tests in Hub. " : "") +
+      "Use five-field Cron and the user's IANA timezone. For a new task or permission change, ask the user to choose a permission mode and pass it in agent.modeId. Use action permission_modes to list options for the chosen provider before asking the user. Creating a task or changing its permissions in chat requires confirmation. New tasks run with an independent Agent and return results to this chat. Pass replace to revise a pending draft.",
       z.object({
-        change: z.discriminatedUnion("action", [...taskAction.options, ...eventTaskActions,
+        change: z.discriminatedUnion("action", [hubCapable ? listTasks : listTasks.extend({ kind: z.literal("schedule").optional() }),
+          ...mutateTasks, ...(hubCapable ? eventTaskActions : []),
           z.object({ action: z.literal("permission_modes"), provider: z.string().trim().min(1).max(200).optional() }),
         ]),
         replace: z.string().optional(),

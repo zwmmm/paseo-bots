@@ -198,14 +198,16 @@ function HubEventTasks({ theme, id, data, hostId }: Props & { hostId?: string })
   const { t } = data;
   const [cursor, setCursor] = useState<string>();
   const [targetToRecheck, setTargetToRecheck] = useState<string>();
-  const query = useQuery({
-    queryKey: ["assistants", id, "hub-triggers", hostId, cursor],
-    queryFn: () => data.call({ op: "tasks", id, change: { action: "list_hub_triggers", cursor } }),
-    retry: false,
-  });
   const bindings = useQuery({
     queryKey: ["assistants", id, "event-tasks", hostId],
     queryFn: () => data.call({ op: "tasks", id, change: { action: "list", kind: "event" } }),
+    retry: false,
+  });
+  const supported = bindings.data?.eventTasks !== undefined;
+  const query = useQuery({
+    queryKey: ["assistants", id, "hub-triggers", hostId, cursor],
+    queryFn: () => data.call({ op: "tasks", id, change: { action: "list_hub_triggers", cursor } }),
+    enabled: supported,
     retry: false,
   });
   const [review, setReview] = useState<AssistantResult["hubReview"]>();
@@ -242,6 +244,7 @@ function HubEventTasks({ theme, id, data, hostId }: Props & { hostId?: string })
     }
   }
 
+  if (!supported) return null;
   if (review) return <View style={{ gap: 12 }}>
     <ModalText theme={theme} strong>{review.trigger.name}</ModalText>
     <HubReviewDetails draft={review} {...{ theme, t }} showPrompt />

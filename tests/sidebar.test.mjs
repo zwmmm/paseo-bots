@@ -15,6 +15,7 @@ let agentAttentionReason = null;
 let focusedComposers = [];
 let onAssistantChange;
 let sidebarSettings;
+let updateBot;
 const opened = { kind: "agent", id: "agent", hostId: "host", key: '["host","agent"]' };
 const pressHandlers = new Map();
 const pressStyles = new Map();
@@ -42,6 +43,7 @@ const stubs = {
     useTranslation: () => ({ t: translator, locale: "en" }),
     useRpc: () => async (request) => {
       requests.push(request);
+      if (request.op === "update" && updateBot) return updateBot(request);
       return request.op === "open" ? { agent: opened } : { bots: [fixture] };
     },
     useAgent: (ref, select) => (typeof ref === "string" ? ref : ref.id) === opened.id && agentStatus ? select({
@@ -350,6 +352,46 @@ test("profile saves complete while their queries are still refreshing", async ()
     } finally {
       refresh.resolve();
       await saved;
+    }
+  }
+});
+
+test("the sidebar previews a pending Bot edit and keeps only confirmed changes", async () => {
+  const { useAssistantData } = loadModule(resolve(import.meta.dirname, "../client/data"));
+  const client = new QueryClient();
+  const key = ["assistants", "list"];
+  const peer = { ...fixture, hostId: "remote", name: "Remote Ally" };
+  client.setQueryData(key, { bots: [fixture, peer] });
+  let change;
+  function Probe() {
+    ({ change } = useAssistantData(true));
+    return null;
+  }
+  renderToStaticMarkup(createElement(QueryClientProvider, { client }, createElement(Probe)));
+  for (const result of [{ error: "ASSISTANT_BUSY" }, { bot: { ...fixture, name: "Saved Bot" } }]) {
+    const request = Promise.withResolvers();
+    const started = Promise.withResolvers();
+    updateBot = () => {
+      started.resolve();
+      return request.promise;
+    };
+    const saved = change({ op: "update", id: fixture.id, hostId: fixture.hostId, profile: { name: "Draft Bot" } });
+    try {
+      await started.promise;
+      client.setQueryData(key, { bots: [fixture, peer] });
+      const pending = renderSidebar({}, client);
+      assert.match(pending, /aria-label="Draft Bot"/);
+      assert.match(pending, /aria-label="Remote Ally"/);
+      assert.equal(client.getQueryData(key).bots[0].name, "Ally");
+      request.resolve(result);
+      await saved;
+      const settled = renderSidebar({}, client);
+      assert.doesNotMatch(settled, /aria-label="Draft Bot"/);
+      assert.ok(settled.includes(`aria-label="${result.bot?.name ?? "Ally"}"`));
+    } finally {
+      request.resolve(result);
+      await saved;
+      updateBot = undefined;
     }
   }
 });

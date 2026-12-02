@@ -1,17 +1,19 @@
 import { useRpc, useSubscription, useTranslation, type PluginClientContext, type PluginHostSummary } from "@getpaseo/plugin/client";
-import { QueryClient, useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { useCallback, useState } from "react";
+import { QueryClient, useMutation, useMutationState, useQuery, useQueryClient } from "@tanstack/react-query";
+import { useCallback, useMemo, useState } from "react";
 import type { z } from "zod";
 import { assistantChanges, assistantRpc, type ChangeTarget } from "../shared/bots";
 import { messages } from "./strings";
 
 const listKey = ["assistants", "list"];
+const changeKey = ["assistants", "change"];
 const listStorageKey = "personal-assistants:list:v1";
 const listSnapshot = assistantRpc.output.pick({ bots: true, registeredHostIds: true }).required();
 const storage = globalThis as typeof globalThis & {
   localStorage?: { getItem(key: string): string | null; setItem(key: string, value: string): void };
 };
-type Invoke = (input: z.input<typeof assistantRpc.input>) => Promise<z.output<typeof assistantRpc.output>>;
+type ChangeInput = z.input<typeof assistantRpc.input>;
+type Invoke = (input: ChangeInput) => Promise<z.output<typeof assistantRpc.output>>;
 const runtimeKey = Symbol.for("personal-assistants.client.v1");
 const app = globalThis as typeof globalThis & { [runtimeKey]?: {
   sources: Map<string, Invoke>;
@@ -122,7 +124,15 @@ export function useAssistantData(live = false) {
   function label(error: unknown) {
     return t(assistantErrorKey(error instanceof Error ? error.message : ""));
   }
-  const mutation = useMutation({ mutationFn: call });
+  const mutation = useMutation({ mutationKey: changeKey, mutationFn: call, async onSuccess({ bot }, input) {
+    if (input.op !== "update" || !input.hostId || !bot) return;
+    const { name, portrait, color } = bot;
+    await cache.cancelQueries({ queryKey: listKey });
+    cache.setQueryData<AssistantResult>(listKey, (previous) => previous?.bots && ({ ...previous,
+      bots: previous.bots.map((item) => item.id === input.id && item.hostId === input.hostId
+        ? { ...item, name, portrait, color } : item),
+    }));
+  } });
   async function change(input: Parameters<typeof invoke>[0]) {
     setError("");
     try {
@@ -133,11 +143,12 @@ export function useAssistantData(live = false) {
           bots: previous.bots?.filter((bot) => bot.id !== input.id || bot.hostId !== input.hostId),
         }));
         void refresh(cache, "list");
+      } else if (input.op === "update") {
+        void refresh(cache, { id: input.id, hostId: input.hostId, area: "profile" });
       } else if (!live || ("hostId" in input && input.hostId && sources.has(input.hostId))) {
         // A write can target a different host from the component's event subscription.
         switch (input.op) {
           case "create": void refresh(cache, "list"); break;
-          case "update": void refresh(cache, { id: input.id, hostId: input.hostId, area: "profile" }); break;
           case "memory": await refresh(cache, { id: input.id, hostId: input.hostId, area: "details" }); break;
           case "skills":
             if (input.change.action !== "preview") await refresh(cache, { id: input.id, hostId: input.hostId, area: "skills" });
@@ -198,7 +209,9 @@ export async function fetchAssistantList(calls: ReadonlyMap<string, Invoke>, hos
 
 export function useAssistantList(data: AssistantData, hostId: string, hosts: readonly PluginHostSummary[]) {
   const cache = useQueryClient();
-  return useQuery({
+  const pending = useMutationState({ filters: { mutationKey: changeKey, status: "pending" },
+    select: (mutation) => mutation.state.variables as ChangeInput | undefined });
+  const query = useQuery({
     queryKey: listKey,
     initialData: () => readAssistantSnapshot(hostId),
     queryFn: () => {
@@ -209,4 +222,15 @@ export function useAssistantList(data: AssistantData, hostId: string, hosts: rea
     retry: 3,
     refetchInterval: 15_000,
   });
+  const list = useMemo(() => {
+    if (!query.data?.bots || !pending.some((input) => input?.op === "update")) return query.data;
+    const bots = query.data.bots.map((bot) => {
+      const edit = pending.findLast((input) => input?.op === "update" && input.id === bot.id && input.hostId === bot.hostId);
+      if (edit?.op !== "update") return bot;
+      return { ...bot, name: edit.profile.name?.trim() || bot.name,
+        portrait: edit.profile.portrait ?? bot.portrait, color: edit.profile.color ?? bot.color };
+    });
+    return { ...query.data, bots };
+  }, [pending, query.data]);
+  return { ...query, data: list };
 }

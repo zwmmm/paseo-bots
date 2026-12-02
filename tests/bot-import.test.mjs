@@ -5,12 +5,31 @@ import { chmod, mkdir, mkdtemp, readFile, readdir, realpath, rm, stat, writeFile
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
-import { importBot } from "../server/bot-import.ts";
+import { createBotImports } from "../server/bot-import.ts";
+import { createReviews } from "../server/reviews.ts";
 import { createSkills } from "../server/skills.ts";
 import { createStore } from "../server/store.ts";
-import { assistantRpc } from "../shared/bots.ts";
+import { assistantRpc, reviewRpc } from "../shared/bots.ts";
 
 const link = "https://download.octop.cloud/octop/market/experts/demo/1.0.0/demo-1.0.0.zip";
+
+const scope = { botId: "source", agentId: "source-chat" };
+
+async function importBot(store, url, request) {
+  const imports = createBotImports({ request });
+  const { importRef, untrustedTemplate: { name, role, skills } } = await imports.stage(scope, url);
+  try {
+    const reviews = createReviews(store, "", imports);
+    const draft = await reviews.propose(scope.botId, scope.agentId, {
+      kind: "bot.create", importRef, profile: { name, role }, skills: skills.map(({ id, body }) => ({ id, body })),
+    });
+    await reviews.resolve(scope.botId, scope.agentId, draft.id, "confirm");
+    return (await store.list()).at(-1);
+  } finally {
+    await imports.release(importRef);
+  }
+}
+
 
 async function setup(t, extra = {}, folder = "") {
   const root = await realpath(await mkdtemp(join(tmpdir(), "paseo-bot-import-test-")));
@@ -177,9 +196,9 @@ function openBotRequest(responses) {
   return { calls, request };
 }
 
-test("imports an OpenBot listing and its pinned skills without rewriting their files", async (t) => {
+test("imports an OpenBot listing and its pinned skills while preserving their metadata and resource files", async (t) => {
   const { store } = await setup(t);
-  const markdown = "---\nname: Evidence Brief\ndescription: Evidence\n---\nOriginal body\n";
+  const markdown = "---\nname: Evidence Brief\ndescription: Evidence\nlicense: MIT\n---\n\nOriginal body\n";
   const files = { "SKILL.md": markdown, "LICENSE.txt": "License", "nested/NOTICE.txt": "Notice" };
   const { request, calls } = openBotRequest({
     [listingPath]: Response.json({ ...listing, avatarHue: 9, routines: [{ name: "Unrequested" }] }),
@@ -285,4 +304,125 @@ test("OpenBot shares expanded byte and entry budgets across skill ZIPs", async (
     assert.equal(calls.length, 3);
     assert.deepEqual(await store.list(), []);
   }
+});
+
+test("OpenBot staging exposes real Routines and restricts replacement, cancellation and copy to the originating chat", async (t) => {
+  const { store, data } = await setup(t);
+  const source = await store.create({ name: "Origin", role: "Original profile." });
+  const scope = { botId: source.id, agentId: "origin" };
+  const routine = { name: "Daily check", instruction: "Use the source service.", active: false,
+    schedule: { kind: "weekdays", time: "09:00" } };
+  const incomplete = { name: "Daily check with missing cadence", instruction: "Read notes.", active: true };
+  const { request } = openBotRequest({
+    [listingPath]: Response.json({ ...listing, skills: [brief], routines: [routine, incomplete, { name: "Example only" }] }),
+    [skillPath("skill-brief", "brief-v7")]: new Response(await skillZip(t, {
+      "SKILL.md": "---\nname: Evidence Brief\ndescription: Research\nlicense: MIT\n---\nOriginal instructions",
+      "LICENSE.txt": "Copyright holder", "references/notes.md": "Background",
+    })),
+  });
+  const imports = createBotImports({ request });
+  const { importRef, untrustedTemplate } = await imports.stage(scope, openBotLink);
+  t.after(() => imports.release(importRef));
+  assert.deepEqual(untrustedTemplate.routines, [{ ...routine, sourceIndex: 0 }, { ...incomplete, sourceIndex: 1 }]);
+  assert.deepEqual(untrustedTemplate.skills, [{ id: "evidence-brief", description: "Research", body: "Original instructions" }]);
+  const reviews = createReviews(store, data, imports);
+  const input = {
+    kind: "bot.create", importRef, profile: { name: "New Research Desk", role: "Use Paseo tools." },
+    skills: [{ id: "evidence-brief", body: "Read references/notes.md and cite evidence." }],
+  };
+  await assert.rejects(reviews.propose(source.id, "other", input), /BOT_IMPORT_EXPIRED/);
+  const draft = await reviews.propose(source.id, scope.agentId, input);
+  await assert.rejects(reviews.propose(source.id, scope.agentId, input), /REVIEW_NOT_FOUND/);
+  assert.deepEqual(await store.list(), [source]);
+  assert.equal(draft.tasks[0].sourceActive, false);
+  assert.equal(draft.tasks[0].cron, "0 9 * * 1-5");
+  assert.equal(draft.tasks[1].name, incomplete.name);
+  assert.equal(draft.tasks[1].error, "TASK_CADENCE_UNSUPPORTED");
+  await assert.rejects(reviews.resolve(source.id, scope.agentId, draft.id, "confirm", [0]), /TASK_CADENCE_UNSUPPORTED/);
+  assert.deepEqual(await store.list(), [source]);
+
+  const taskCalls = [];
+  const replacement = await reviews.propose(source.id, scope.agentId, {
+    ...input, replace: draft.id, tasks: [{ sourceIndex: 0, prompt: "Read your evidence Skill.", timezone: "Asia/Shanghai",
+      agent: { provider: "codex", modeId: "default" } }],
+    async createTask(bot, change) { taskCalls.push([bot.id, change]); },
+  });
+  await reviews.resolve(source.id, scope.agentId, replacement.id, "confirm", [0]);
+  const [, target] = await store.list();
+  assert.equal(target.role, "Use Paseo tools.");
+  assert.deepEqual(taskCalls.map(([id, change]) => [id, change.prompt]), [[target.id, "Read your evidence Skill."]]);
+  const dir = join(store.workspace(target.id), ".agents", "skills", "evidence-brief");
+  assert.equal(await readFile(join(dir, "SKILL.md"), "utf8"),
+    "---\nname: Evidence Brief\ndescription: Research\nlicense: MIT\n---\n\nRead references/notes.md and cite evidence.\n");
+  assert.equal(await readFile(join(dir, "LICENSE.txt"), "utf8"), "Copyright holder");
+  assert.equal(await readFile(join(dir, "references/notes.md"), "utf8"), "Background");
+  assert.deepEqual(await store.get(source.id), source);
+  assert.throws(() => imports.get(scope, importRef), /BOT_IMPORT_EXPIRED/);
+});
+
+test("cancelling an Octop import deletes staging and treats task examples as examples", async (t) => {
+  const { store, data, archive } = await setup(t, {
+    "manifest.json": JSON.stringify({ id: "demo", task_examples: { zh: ["每周发布内容"] } }),
+    "skills/folder/SKILL.md": "---\nname: demo-skill\n---\nSkill body",
+  });
+  const imports = createBotImports({ request: async () => new Response(archive) });
+  const { importRef, untrustedTemplate } = await imports.stage(scope, link);
+  t.after(() => imports.release(importRef));
+  const [{ path }] = imports.get(scope, importRef).skills;
+  assert.deepEqual(untrustedTemplate.routines, []);
+  assert.equal((await stat(path)).isDirectory(), true);
+  const reviews = createReviews(store, data, imports);
+  const draft = await reviews.propose(scope.botId, scope.agentId, {
+    kind: "bot.create", importRef, profile: { name: "发文助手", role: "准备草稿。" },
+    skills: [{ id: "demo-skill", body: "使用 Paseo 提供的编辑工具。" }],
+  });
+  assert.equal(reviewRpc.output.parse({ drafts: [draft] }).drafts[0].skills[0].description, "");
+  await reviews.resolve(scope.botId, scope.agentId, draft.id, "discard");
+  await assert.rejects(stat(path), { code: "ENOENT" });
+  assert.deepEqual(await store.list(), []);
+});
+
+test("an expired reference removes its files and cannot be approved from an existing card", async (t) => {
+  const { store, data, archive } = await setup(t);
+  const imports = createBotImports({ request: async () => new Response(archive), ttl: 50 });
+  const { importRef } = await imports.stage(scope, link);
+  const pkg = imports.get(scope, importRef);
+  const stageDir = pkg.skills[0].path;
+  const reviews = createReviews(store, data, imports);
+  const draft = await reviews.propose(scope.botId, scope.agentId, {
+    kind: "bot.create", importRef, profile: { name: "Expired", role: "Role" },
+  });
+  await new Promise((resolve) => setTimeout(resolve, 70));
+  assert.equal(pkg.signal.aborted, true);
+  await assert.rejects(reviews.resolve(scope.botId, scope.agentId, draft.id, "confirm"), /BOT_IMPORT_EXPIRED/);
+  for (let attempt = 0; attempt < 20; attempt++) {
+    if (!await stat(stageDir).catch(() => null)) break;
+    await new Promise((resolve) => setTimeout(resolve, 10));
+  }
+  await assert.rejects(stat(stageDir), { code: "ENOENT" });
+  assert.deepEqual(await store.list(), []);
+});
+
+test("archiving a chat aborts its in-flight download while another chat can stage a template", async (t) => {
+  const { archive } = await setup(t);
+  let started;
+  const downloading = new Promise((resolve) => { started = resolve; });
+  const imports = createBotImports({ request: async (url, { signal }) => {
+    if (url.search) {
+      started();
+      await new Promise((_, reject) => {
+        signal.addEventListener("abort", () => reject(signal.reason), { once: true });
+      });
+    }
+    return new Response(archive);
+  } });
+  const waiting = assert.rejects(imports.stage(scope, link + "?download=1"), /BOT_IMPORT_DOWNLOAD_FAILED/);
+  await downloading;
+  await assert.rejects(imports.stage(scope, link), /BOT_IMPORT_LIMIT/);
+  const other = { ...scope, agentId: "another-chat" };
+  const { importRef } = await imports.stage(other, link);
+  t.after(() => imports.release(importRef));
+  await imports.clearAgent(scope.agentId);
+  await waiting;
+  assert.equal(imports.get(other, importRef).name, "示例助手");
 });

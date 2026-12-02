@@ -78,13 +78,13 @@ export async function extractTurnMemories(input: {
     : timeline.entries;
   if (!turnEntries.length) return false;
 
-  const alreadyManagedMemory = turnEntries.some((entry) => {
+  const skipExtraction = turnEntries.some((entry) => {
     const item = entry.item as { type?: string; name?: string };
     return (item.type === "tool_call" || item.type === "tool_use")
       && typeof item.name === "string"
-      && /(?:^|__)bot_mem_(?:upsert|forget)$/.test(item.name);
+      && /(?:^|__)bot_(?:mem_upsert|mem_forget|import|create)$/.test(item.name);
   });
-  if (alreadyManagedMemory) return false;
+  if (skipExtraction) return false;
 
   const userText = turnEntries
     .filter((entry) => entry.item.type === "user_message")

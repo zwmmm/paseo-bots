@@ -105,3 +105,37 @@ test("retiring a chat clears only its pending drafts", async (t) => {
   await assert.rejects(reviews.resolve("primary", "agent-one", old.id, "confirm"), /REVIEW_NOT_FOUND/);
   assert.deepEqual(reviews.list("primary", "agent-two"), [current]);
 });
+
+test("one creation review saves private Skills and retries only the selected failed task", async (t) => {
+  const { store, reviews } = await fixture(t);
+  const attempts = [];
+  const input = {
+    kind: "bot.create", profile: { name: "Research desk", role: "Write briefs." },
+    skills: [{ id: "brief", description: "Write a brief", body: "Cite evidence." }],
+    tasks: ["Daily", "Weekly", "Unselected"].map((name) => ({
+      name, prompt: "Read notes.", cron: "0 9 * * *", timezone: "Asia/Shanghai",
+      agent: { provider: "codex", modeId: "default" },
+    })),
+    async createTask(bot, task) {
+      attempts.push([bot.id, task.name]);
+      assert.equal((await store.get(bot.id)).name, "Research desk");
+      assert.equal((await skillModule.createSkills(store.workspace(bot.id)).readEnabled("brief")).body, "Cite evidence.");
+      if (task.name === "Weekly" && attempts.length === 2) throw new Error("TASK_OPERATION_FAILED");
+      await store.setSchedule(bot.id, task.name, true);
+    },
+  };
+  const draft = await reviews.propose("primary", "agent-one", input);
+  assert.deepEqual(draft.skills.map(({ id }) => id), ["brief"]);
+  assert.equal(draft.tasks.length, 3);
+  assert.equal((await store.list()).length, 1);
+  const { pending } = await reviews.resolve("primary", "agent-one", draft.id, "confirm", [0, 1]);
+  assert.deepEqual(pending.tasks.map(({ state }) => state), ["created", "failed", "unselected"]);
+  const [, bot] = await store.list();
+  assert.deepEqual(bot.scheduleIds, ["Daily"]);
+  await assert.rejects(reviews.resolve("primary", "agent-one", draft.id, "retry", [2]), /REVIEW_NOT_FOUND/);
+  await reviews.resolve("primary", "agent-one", draft.id, "retry", [1]);
+  assert.deepEqual((await store.get(bot.id)).scheduleIds, ["Daily", "Weekly"]);
+  assert.deepEqual(attempts, [[bot.id, "Daily"], [bot.id, "Weekly"], [bot.id, "Weekly"]]);
+  assert.equal((await store.get("primary")).scheduleIds, undefined);
+  assert.deepEqual(await skillModule.createSkills(store.workspace("primary")).list(), []);
+});

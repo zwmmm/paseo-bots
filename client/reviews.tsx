@@ -12,7 +12,7 @@ import { allowReviewReopen, hideReviewAboveChat, readComposerAnchor, setReviewMo
 
 type Selection = { agentId: string; id: string; changed?: boolean; draft?: ReviewDraft };
 type Preview = { active: Selection; closing: boolean };
-type Resolve = "confirm" | "discard";
+type Resolve = "confirm" | "discard" | "retry";
 const reviewIcon = "FilePenLine";
 const rowLabels = {
   pending: "reviewPending", confirmed: "reviewConfirmed", queued: "reviewQueued", discarded: "reviewDiscarded", replaced: "reviewReplaced",
@@ -332,6 +332,8 @@ function ReviewContent({ client, active, botId, theme, busy, fade, canAct, onClo
   const [attempt, setAttempt] = useState(0);
   const [error, setError] = useState<"" | "reviewExpired" | ReturnType<typeof assistantErrorKey>>("");
   const [pending, setPending] = useState<Resolve | null>(null);
+  const [selectedTasks, setSelectedTasks] = useState<number[]>([]);
+  const [retryingTask, setRetryingTask] = useState<number>();
   const [opacity] = useState(() => new Animated.Value(fade ? 0.4 : 1));
 
   useEffect(() => {
@@ -365,28 +367,44 @@ function ReviewContent({ client, active, botId, theme, busy, fade, canAct, onClo
     return () => { mounted = false; };
   }, [active.draft, agentId, botId, id, client, attempt]);
 
-  async function resolve(op: Resolve) {
+  async function resolve(op: Resolve, taskIndex?: number) {
     if (!canAct() || busy.current) return;
     busy.current = true;
-    if (op === "confirm") onConfirming(true);
+    if (op !== "discard") onConfirming(true);
     setPending(op);
+    setRetryingTask(taskIndex);
     setError("");
     try {
-      const result = await client.rpc(reviewRpc, { ...scope, op, id });
+      const result = await client.rpc(reviewRpc, op === "retry" ? { ...scope, op, id, taskIndex: taskIndex! }
+        : op === "confirm" ? { ...scope, op, id, selectedTasks } : { ...scope, op, id });
       if (result.error) setError(result.error === "REVIEW_NOT_FOUND" ? "reviewExpired" : assistantErrorKey(result.error));
-      else onResolved(result.replacementId, op === "confirm" ? result.drafts : undefined);
+      else {
+        const updated = result.drafts.find((item) => item.id === id);
+        if (updated?.kind === "bot.create" && updated.created) setDraft(updated);
+        else onResolved(result.replacementId, op !== "discard" ? result.drafts : undefined);
+      }
     } catch {
       setError("failed");
+      if (op !== "discard") {
+        // A lost response may have left a partial result on the original card.
+        const result = await client.rpc(reviewRpc, { ...scope, op: "list" }).catch(() => undefined);
+        const updated = result?.drafts.find((item) => item.id === id);
+        if (updated?.kind === "bot.create" && updated.created) setDraft(updated);
+      }
     } finally {
       busy.current = false;
-      if (op === "confirm") onConfirming(false);
+      if (op !== "discard") onConfirming(false);
       setPending(null);
+      setRetryingTask(undefined);
     }
   }
 
   return <Animated.View style={{ opacity, flexShrink: 1 }}>
-    <ReviewPanel {...{ draft, theme, t, loading, pending, onClose }} changed={active.changed}
+    <ReviewPanel {...{ draft, theme, t, loading, pending, onClose, selectedTasks, retryingTask }} changed={active.changed}
       error={error ? t(error) : ""} onResolve={(op) => void resolve(op)}
+      onTaskSelection={(index, selected) => setSelectedTasks((current) =>
+        selected ? [...new Set([...current, index])] : current.filter((item) => item !== index))}
+      onRetryTask={(index) => void resolve("retry", index)}
       onRetry={() => { if (canAct()) setAttempt((count) => count + 1); }} />
   </Animated.View>;
 }

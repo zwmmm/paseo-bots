@@ -1,5 +1,7 @@
 import { randomUUID } from "node:crypto";
 import type { Profile, ReviewDraft, SkillManagementReview, TaskChangeReview } from "../shared/bots";
+import { prepareBotCreation, type BotCreation } from "./bot-creation.ts";
+import type { createBotImports } from "./bot-import.ts";
 import { createSerialQueue } from "./serial-queue.ts";
 import { createSkills } from "./skills.ts";
 import { newProfile, type createStore } from "./store.ts";
@@ -11,11 +13,14 @@ type ManagedReview = {
   apply(): Promise<void>;
 };
 export type ReviewInput = { replace?: string } & (
-  | { kind: "bot.create"; profile: Pick<Profile, "name"> & Partial<Profile> }
+  | ({ kind: "bot.create"; profile: Pick<Profile, "name"> & Partial<Profile> } & BotCreation)
   | { kind: "bot.edit"; targetId: string; profile: Partial<Profile> }
   | { kind: "skill.create" | "skill.edit"; skill: SkillInput }
   | { kind: "skill.manage" | "task.change"; target: string; prepare(): Promise<ManagedReview> }
 );
+
+type ReviewResolution = { draft: ReviewDraft; replacement?: ReviewDraft; targetId?: string; pending?: ReviewDraft };
+type ReviewOperation = "confirm" | "discard" | "retry";
 
 function profileOf({ name, role, portrait, color, delegationNote, agentConfig }: Profile): Profile {
   return { name, role, portrait, color,
@@ -32,8 +37,10 @@ export function reviewName(draft: ReviewDraft) {
   return draft.after.name;
 }
 
-export function createReviews(store: ReturnType<typeof createStore>, root: string) {
-  const pending = new Map<string, { botId: string; agentId: string; input: ReviewInput; draft: ReviewDraft; managed?: ManagedReview }>();
+export function createReviews(store: ReturnType<typeof createStore>, root: string, imports?: ReturnType<typeof createBotImports>) {
+  type Entry = { botId: string; agentId: string; input: ReviewInput; draft: ReviewDraft; managed?: ManagedReview;
+    creation?: Awaited<ReturnType<typeof prepareBotCreation>> };
+  const pending = new Map<string, Entry>();
   const discarded = new Map<string, { botId: string; agentId: string; draft: ReviewDraft }>();
   const serialize = createSerialQueue();
 
@@ -46,10 +53,18 @@ export function createReviews(store: ReturnType<typeof createStore>, root: strin
   async function prepare(botId: string, agentId: string, input: ReviewInput, managed?: ManagedReview): Promise<ReviewDraft> {
     const id = randomUUID();
     let draft: ReviewDraft;
+    let creation: Entry["creation"];
     switch (input.kind) {
-      case "bot.create":
-        draft = { id, kind: input.kind, after: newProfile(input.profile) };
+      case "bot.create": {
+        const after = newProfile(input.profile);
+        const ref = input.importRef;
+        if (ref && (!imports || input.profile.role === undefined)) throw new Error("BOT_IMPORT_INVALID_PACKAGE");
+        creation = await prepareBotCreation(store, after, input,
+          ref ? () => imports!.get({ botId, agentId }, ref) : undefined,
+          async () => { if (ref) await imports?.release(ref); });
+        draft = { id, kind: input.kind, after, ...creation.draft };
         break;
+      }
       case "bot.edit": {
         const before = profileOf(await store.get(input.targetId));
         const after = { ...before, ...input.profile };
@@ -73,7 +88,7 @@ export function createReviews(store: ReturnType<typeof createStore>, root: strin
         draft = { id, ...managed.preview };
         break;
     }
-    pending.set(id, { botId, agentId, input, draft, managed });
+    pending.set(id, { botId, agentId, input, draft, managed, creation });
     return draft;
   }
 
@@ -89,6 +104,7 @@ export function createReviews(store: ReturnType<typeof createStore>, root: strin
       .filter((entry) => entry.botId === botId && entry.agentId === agentId)
       .map(({ draft }) => draft),
     clearAgent: (agentId: string) => serialize(async () => {
+      await imports?.clearAgent(agentId);
       for (const entries of [pending, discarded]) {
         for (const [id, entry] of entries) {
           if (entry.agentId === agentId) entries.delete(id);
@@ -96,7 +112,11 @@ export function createReviews(store: ReturnType<typeof createStore>, root: strin
       }
     }),
     propose: (botId: string, agentId: string, input: ReviewInput) => serialize(async () => {
-      const replaced = input.replace ? get(botId, agentId, input.replace).input : undefined;
+      const previous = input.replace ? get(botId, agentId, input.replace) : undefined;
+      const replaced = previous?.input;
+      if (previous?.draft.kind === "bot.create" && previous.draft.created) throw new Error("REVIEW_NOT_FOUND");
+      if (input.kind === "bot.create" && input.importRef && [...pending].some(([id, { input: other }]) =>
+        id !== input.replace && other.kind === "bot.create" && input.importRef === other.importRef)) throw new Error("REVIEW_NOT_FOUND");
       if (replaced && (replaced.kind !== input.kind ||
         ("target" in replaced && "target" in input && replaced.target !== input.target) ||
         ("targetId" in replaced && "targetId" in input && replaced.targetId !== input.targetId) ||
@@ -105,10 +125,28 @@ export function createReviews(store: ReturnType<typeof createStore>, root: strin
       }
       const draft = await prepare(botId, agentId, input);
       if (input.replace) pending.delete(input.replace);
+      if (replaced?.kind === "bot.create" && replaced.importRef && input.kind === "bot.create" &&
+        replaced.importRef !== input.importRef) await imports?.release(replaced.importRef);
       return draft;
     }),
-    resolve: (botId: string, agentId: string, id: string, op: "confirm" | "discard") => serialize(async () => {
-      const { input, draft, managed } = get(botId, agentId, id);
+    resolve: (botId: string, agentId: string, id: string, op: ReviewOperation, selected: number[] = []) => serialize(async (): Promise<ReviewResolution> => {
+      const entry = get(botId, agentId, id);
+      const { input, draft, managed, creation } = entry;
+      if (op === "retry" && !creation) throw new Error("REVIEW_NOT_FOUND");
+      if (creation && draft.kind === "bot.create" && input.kind === "bot.create") {
+        if (op === "discard") {
+          if (input.importRef) await imports?.release(input.importRef);
+        } else {
+          const result = await creation.apply(op, selected);
+          if (result.pending) {
+            entry.draft = { ...draft, created: true, tasks: result.tasks };
+            return { draft: entry.draft, pending: entry.draft };
+          }
+        }
+        pending.delete(id);
+        return { draft };
+      }
+      if (selected.length) throw new Error("REVIEW_NOT_FOUND");
       if (op === "confirm") {
         if (managed && "prepare" in input) {
           const current = await input.prepare();
@@ -120,8 +158,7 @@ export function createReviews(store: ReturnType<typeof createStore>, root: strin
           await current.apply();
         }
         try {
-          if (draft.kind === "bot.create") await store.create(draft.after);
-          else if (draft.kind === "bot.edit" && input.kind === "bot.edit") {
+          if (draft.kind === "bot.edit" && input.kind === "bot.edit") {
             const current = profileOf(await store.get(input.targetId));
             if (JSON.stringify(current) !== JSON.stringify(draft.before)) throw new Error("REVIEW_CONFLICT");
             await store.update(input.targetId, input.profile);

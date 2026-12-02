@@ -1,3 +1,4 @@
+import { randomUUID } from "node:crypto";
 import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
@@ -6,8 +7,7 @@ import { crc32 } from "node:zlib";
 import { fromBufferPromise, type Entry } from "yauzl";
 import { z } from "zod";
 import { profile, skillId } from "../shared/bots.ts";
-import { createSkills, readLocalSkill } from "./skills.ts";
-import type { createStore } from "./store.ts";
+import { readLocalSkill } from "./skills.ts";
 
 const MIB = 1024 * 1024;
 const MAX_DOWNLOAD = 32 * MIB;
@@ -20,9 +20,20 @@ const SAVE_FAILED = "BOT_IMPORT_SAVE_FAILED";
 const openBotOrigin = "https://openbot.run";
 const openBotPath = /^\/marketplace\/agents\/([A-Za-z0-9][\w-]{0,159})\/?$/;
 const openBotId = z.string().regex(/^[a-z\d][\w-]{0,159}$/i);
+const openBotRoutine = z.object({
+  name: z.string().trim().min(1).max(80),
+  instruction: z.string().trim().min(1).max(32_000),
+  active: z.boolean().optional().catch(undefined),
+  schedule: z.object({
+    kind: z.string().max(40).optional().catch(undefined), time: z.string().max(20).optional().catch(undefined),
+    weekday: z.number().int().optional().catch(undefined), day: z.number().int().optional().catch(undefined),
+    timezone: z.string().max(100).optional().catch(undefined),
+  }).loose().nullish().catch(undefined),
+});
 const openBotListing = z.object({
   name: z.string().max(80).refine((name) => profile.shape.name.safeParse(name).success),
   description: z.string().max(16_000),
+  routines: z.array(z.unknown()).max(MAX_ENTRIES).optional(),
   skills: z.array(z.object({ skillId: openBotId, versionId: openBotId, slug: skillId.optional() })).max(MAX_ENTRIES),
 });
 const octopPath = /^\/octop\/market\/experts\/([a-z\d][\w.-]{0,80})\/([a-z\d][\w.-]*)\/([a-z\d][\w.-]*)\.zip$/i;
@@ -30,6 +41,7 @@ const octopPath = /^\/octop\/market\/experts\/([a-z\d][\w.-]{0,80})\/([a-z\d][\w
 export const botImportErrors = [
   "BOT_IMPORT_INVALID_LINK", "BOT_IMPORT_UNSUPPORTED_SOURCE", "BOT_IMPORT_INVALID_OCTOP_LINK",
   "BOT_IMPORT_INVALID_OPENBOT_LINK", "BOT_IMPORT_DOWNLOAD_FAILED", "BOT_IMPORT_INVALID_PACKAGE", SAVE_FAILED,
+  "BOT_IMPORT_EXPIRED", "BOT_IMPORT_LIMIT",
 ] as const;
 
 function importBudget() {
@@ -167,6 +179,7 @@ async function readArchive<T>(archive: Buffer, signal: AbortSignal, budget: Impo
 
 type ImportedBot = {
   name: string; role: string;
+  routines: z.output<typeof openBotRoutine>[];
   skills: { path: string; skill: NonNullable<ReturnType<typeof readLocalSkill>> }[];
 };
 
@@ -204,7 +217,7 @@ async function readOctop(archive: Buffer, expertId: string, source: string, sign
       await copy(directory.path + "/", target);
       skills.push({ path: target, skill });
     }
-    return { name, role, skills };
+    return { name, role, skills, routines: [] };
   });
 }
 
@@ -217,80 +230,52 @@ async function preparePackage<T>(read: () => Promise<T>) {
   }
 }
 
-async function createFromMarket(store: ReturnType<typeof createStore>, deadline: AbortSignal,
-  prepare: (source: string) => Promise<ImportedBot>,
-) {
-  const source = await mkdtemp(join(tmpdir(), "paseo-bot-import-")).catch((error) => {
-    throw new Error(SAVE_FAILED, { cause: error });
-  });
-  try {
-    const { name, role, skills } = await prepare(source);
-    try {
-      return await store.create({ name, role }, {
-        signal: deadline,
-        async prepare(workspace) {
-          if (skills.length) await createSkills(workspace).copyImported(skills);
-          await rm(source, { recursive: true, force: true });
-        },
-      });
-    } catch (error) {
-      throw new Error(SAVE_FAILED, { cause: error });
-    }
-  } finally {
-    await rm(source, { recursive: true, force: true });
-  }
-}
-
-async function importOctop(store: ReturnType<typeof createStore>, url: URL, request: typeof fetch) {
+async function importOctop(source: string, url: URL, request: typeof fetch, deadline: AbortSignal) {
   const path = octopPath.exec(url.pathname);
   if (!path || url.protocol !== "https:" || url.username || url.password || url.port || url.hash) {
     throw new Error("BOT_IMPORT_INVALID_OCTOP_LINK");
   }
-  // Leave room for the host to deliver the result before its 30-second RPC deadline.
-  const deadline = AbortSignal.timeout(24_000);
   const budget = importBudget();
   const archive = await download(url, request, deadline, budget);
-  return createFromMarket(store, deadline, (source) => {
-    const signal = AbortSignal.any([deadline, AbortSignal.timeout(15_000)]);
-    return preparePackage(() => readOctop(archive, path[1], source, signal, budget));
-  });
+  const signal = AbortSignal.any([deadline, AbortSignal.timeout(15_000)]);
+  return preparePackage(() => readOctop(archive, path[1], source, signal, budget));
 }
 
-async function importOpenBot(store: ReturnType<typeof createStore>, url: URL, request: typeof fetch, input: string) {
+async function importOpenBot(source: string, url: URL, request: typeof fetch, deadline: AbortSignal, input: string) {
   const [, authority, rawPath] = /^https:\/\/([^/?#]+)(\/[^?#]*)$/i.exec(input) ?? [];
   const match = rawPath && openBotPath.exec(rawPath);
   if (!match || authority?.toLowerCase() !== url.hostname || url.pathname !== rawPath || url.origin !== openBotOrigin) {
     throw new Error("BOT_IMPORT_INVALID_OPENBOT_LINK");
   }
-  const deadline = AbortSignal.timeout(24_000);
   const budget = importBudget();
   const listing = await download(new URL(`/v1/marketplace/agents/${match[1]}/listing`, openBotOrigin), request, deadline, budget);
-  const { name, description, skills: references } = await preparePackage(async () =>
+  const { name, description, skills: references, routines } = await preparePackage(async () =>
     openBotListing.parse(JSON.parse(new TextDecoder("utf-8", { fatal: true }).decode(listing))));
 
-  return createFromMarket(store, deadline, async (source) => {
-    const skills: ImportedBot["skills"] = [];
-    const ids = new Set<string>();
-    for (const [index, ref] of references.entries()) {
-      const endpoint = new URL(`/v1/skills/${ref.skillId}/versions/${ref.versionId}/content`, openBotOrigin);
-      const archive = await download(endpoint, request, deadline, budget);
-      const signal = AbortSignal.any([deadline, AbortSignal.timeout(15_000)]);
-      const destination = join(source, String(index));
-      const skill = await preparePackage(() => readArchive(archive, signal, budget, async (paths, text, copy) => {
-        const prefix = archivePrefix(paths, "SKILL.md");
-        const markdown = await text(prefix + "SKILL.md");
-        if (markdown === undefined) throw new Error();
-        const skill = ref.slug ? readLocalSkill(markdown, ref.slug)
-          : readLocalSkill(markdown) ?? readLocalSkill(markdown, ref.skillId);
-        if (!skill || ids.has(skill.id)) throw new Error();
-        await copy(prefix, destination);
-        return skill;
-      }));
-      ids.add(skill.id);
-      skills.push({ path: destination, skill });
-    }
-    return { name, role: description, skills };
-  });
+  const skills: ImportedBot["skills"] = [];
+  const ids = new Set<string>();
+  for (const [index, ref] of references.entries()) {
+    const endpoint = new URL(`/v1/skills/${ref.skillId}/versions/${ref.versionId}/content`, openBotOrigin);
+    const archive = await download(endpoint, request, deadline, budget);
+    const signal = AbortSignal.any([deadline, AbortSignal.timeout(15_000)]);
+    const destination = join(source, String(index));
+    const skill = await preparePackage(() => readArchive(archive, signal, budget, async (paths, text, copy) => {
+      const prefix = archivePrefix(paths, "SKILL.md");
+      const markdown = await text(prefix + "SKILL.md");
+      if (markdown === undefined) throw new Error();
+      const skill = ref.slug ? readLocalSkill(markdown, ref.slug)
+        : readLocalSkill(markdown) ?? readLocalSkill(markdown, ref.skillId);
+      if (!skill || ids.has(skill.id)) throw new Error();
+      await copy(prefix, destination);
+      return skill;
+    }));
+    ids.add(skill.id);
+    skills.push({ path: destination, skill });
+  }
+  return { name, role: description, skills, routines: (routines ?? []).flatMap((routine) => {
+    const parsed = openBotRoutine.safeParse(routine);
+    return parsed.success ? [parsed.data] : [];
+  }) };
 }
 
 const sources = new Map([
@@ -298,7 +283,7 @@ const sources = new Map([
   ["download.octop.cloud", importOctop],
 ]);
 
-export async function importBot(store: ReturnType<typeof createStore>, link: string, request = fetch) {
+function parseLink(link: string) {
   const input = link.trim();
   let url: URL;
   try {
@@ -310,5 +295,73 @@ export async function importBot(store: ReturnType<typeof createStore>, link: str
   }
   const source = sources.get(url.hostname);
   if (!source) throw new Error("BOT_IMPORT_UNSUPPORTED_SOURCE");
-  return source(store, url, request, input);
+  return { source, url, input };
+}
+
+type Scope = { botId: string; agentId: string };
+const sameScope = (a: Scope, b: Scope) => a.botId === b.botId && a.agentId === b.agentId;
+
+export function createBotImports({ request = fetch, ttl = 30 * 60_000, signal }: {
+  request?: typeof fetch; ttl?: number; signal?: AbortSignal;
+} = {}) {
+  const downloads = new Map<string, AbortController>();
+  const stages = new Map<string, {
+    scope: Scope; directory: string; pkg: ImportedBot; expires: AbortSignal; stopExpiration(): void;
+  }>();
+
+  async function release(ref: string) {
+    const stage = stages.get(ref);
+    if (!stage) return;
+    stages.delete(ref);
+    stage.stopExpiration();
+    await rm(stage.directory, { recursive: true, force: true }).catch((error) => console.warn("Could not remove Bot template", error));
+  }
+
+  return {
+    async stage(scope: Scope, link: string, cancellation?: AbortSignal) {
+      const { source, url, input } = parseLink(link);
+      if (downloads.has(scope.agentId) || stages.size + downloads.size >= 16) throw new Error("BOT_IMPORT_LIMIT");
+      const controller = new AbortController();
+      const deadline = AbortSignal.any([AbortSignal.timeout(24_000), controller.signal, ...(signal ? [signal] : []),
+        ...(cancellation ? [cancellation] : [])]);
+      downloads.set(scope.agentId, controller);
+      let directory: string | undefined;
+      try {
+        deadline.throwIfAborted();
+        directory = await mkdtemp(join(tmpdir(), "paseo-bot-import-")).catch((error) => {
+          throw new Error(SAVE_FAILED, { cause: error });
+        });
+        const pkg = await source(directory, url, request, deadline, input);
+        const untrustedTemplate = {
+          name: pkg.name, role: pkg.role,
+          skills: pkg.skills.map(({ skill: { id, description, body } }) => ({ id, description, body })),
+          routines: pkg.routines.map((routine, sourceIndex) => ({ ...routine, sourceIndex })),
+        };
+        if (Buffer.byteLength(JSON.stringify(untrustedTemplate)) > 256_000) throw new Error("BOT_IMPORT_INVALID_PACKAGE");
+        deadline.throwIfAborted();
+        const ref = randomUUID();
+        const timeout = AbortSignal.timeout(ttl);
+        const expires = signal ? AbortSignal.any([timeout, signal]) : timeout;
+        const expire = () => { void release(ref); };
+        expires.addEventListener("abort", expire, { once: true });
+        stages.set(ref, { scope, directory, pkg, expires, stopExpiration: () => expires.removeEventListener("abort", expire) });
+        return { importRef: ref, untrustedTemplate };
+      } catch (error) {
+        if (directory) await rm(directory, { recursive: true, force: true });
+        throw error;
+      } finally {
+        downloads.delete(scope.agentId);
+      }
+    },
+    get(scope: Scope, ref: string) {
+      const stage = stages.get(ref);
+      if (!stage || stage.expires.aborted || !sameScope(scope, stage.scope)) throw new Error("BOT_IMPORT_EXPIRED");
+      return { ...stage.pkg, signal: stage.expires };
+    },
+    release,
+    async clearAgent(agentId: string) {
+      downloads.get(agentId)?.abort();
+      await Promise.all([...stages].filter(([, { scope }]) => scope.agentId === agentId).map(([ref]) => release(ref)));
+    },
+  };
 }

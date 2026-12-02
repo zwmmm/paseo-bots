@@ -207,6 +207,25 @@ export const taskAction = z.discriminatedUnion("action", [
   z.object({ action: z.literal("run"), id }),
   z.object({ action: z.literal("delete"), id }),
 ]);
+const newBotSkill = skillDraft.omit({ replace: true }).partial({ description: true });
+const newBotTask = z.object({
+  sourceIndex: z.number().int().nonnegative().optional(),
+  name: name.optional(), prompt: content.optional(),
+  cron: z.string().trim().min(1).max(100).optional(), timezone: z.string().trim().min(1).max(100).optional(),
+  agent: taskAgent.optional(),
+});
+export const botCreate = profile.omit({ memoryEnabled: true }).extend({
+  replace: id.optional(), importRef: z.uuid().optional(),
+  skills: z.array(newBotSkill).max(200).optional(), tasks: z.array(newBotTask).max(100).optional(),
+});
+export type NewBotSkill = z.infer<typeof newBotSkill>;
+export type NewBotTask = z.infer<typeof newBotTask>;
+export type NewBotTaskReview = z.infer<typeof newBotTaskReview>;
+const newBotTaskReview = newBotTask.extend({
+  sourceActive: z.boolean().optional(), sourceSchedule: z.string().optional(),
+  state: z.enum(["unselected", "failed", "created"]),
+  error: z.string().optional(),
+});
 const taskPermissions = z.object({ action: z.literal("permissions"), id, provider: id, modeId: id });
 export type TaskPermissions = z.infer<typeof taskPermissions>;
 const labeledOption = z.object({ id: z.string(), label: z.string(), description: z.string().optional() });
@@ -230,7 +249,6 @@ export const assistantRpc = defineRpc({
     z.object({ op: z.literal("agent-options"), id: botId.optional(), hostId: id.optional(), config: botAgentConfig.optional() }),
     z.object({ op: z.literal("list"), local: z.boolean().optional(), knownHostIds: z.array(id).optional() }),
     z.object({ op: z.literal("create"), profile, hostId: id.optional() }),
-    z.object({ op: z.literal("import"), link: z.string(), hostId: id.optional() }),
     z.object({ op: z.literal("update"), id: botId, profile: profile.partial({ name: true }), hostId: id.optional() }),
     z.object({ op: z.literal("get"), id: botId, hostId: id.optional() }),
     z.object({ op: z.literal("delete"), id: botId, hostId: id.optional() }),
@@ -277,7 +295,9 @@ export type TaskChange = Exclude<z.infer<typeof taskAction>, { action: "list" }>
 export type SkillManagementChange = Extract<z.infer<typeof skillAction>, { action: "toggle" | "delete" | "restore" | "import" }>;
 
 const reviewDraft = z.object({ id }).and(z.discriminatedUnion("kind", [
-  z.object({ kind: z.literal("bot.create"), after: profileResult }),
+  z.object({ kind: z.literal("bot.create"), after: profileResult,
+    skills: z.array(newBotSkill.extend({ description: z.string() })).optional(), tasks: z.array(newBotTaskReview).optional(), created: z.literal(true).optional(),
+  }),
   z.object({ kind: z.literal("bot.edit"), before: profileResult, after: profileResult }),
   z.object({ kind: z.literal("skill.create"), skill: skillId, owner: name, after: z.string() }),
   z.object({ kind: z.literal("skill.edit"), skill: skillId, owner: name, before: z.string(), after: z.string() }),
@@ -291,7 +311,8 @@ export const reviewRpc = defineRpc({
   name: "assistant-reviews",
   input: z.object({ botId, agentId: id }).and(z.discriminatedUnion("op", [
     z.object({ op: z.literal("list") }),
-    z.object({ op: z.literal("confirm"), id }),
+    z.object({ op: z.literal("confirm"), id, selectedTasks: z.array(z.number().int().nonnegative()).max(100).optional() }),
+    z.object({ op: z.literal("retry"), id, taskIndex: z.number().int().nonnegative() }),
     z.object({ op: z.literal("discard"), id }),
   ])),
   output: z.object({

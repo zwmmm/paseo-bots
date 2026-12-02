@@ -250,7 +250,7 @@ test("desktop keeps settings hidden on the selected Bot and touch clients keep i
   const settings = "Ally · settings";
   renderSidebar();
   assert.equal(pressStyles.get(settings).opacity, 0);
-  assert.equal(pressStyles.get("addBotMenu").opacity, 1);
+  assert.equal(pressStyles.get("add").opacity, 1);
   try {
     focusedComposers = [{ agent: { metadata: { "personal-assistants.bot-id": fixture.id } } }];
     renderSidebar();

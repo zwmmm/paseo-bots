@@ -131,7 +131,7 @@ test("scheduled runs receive read-only bot_mem_* tools while interactive bots re
   assert.equal(afterReset.memories.length, 1);
 });
 
-test("memory extractor skips turns with explicit memory tool calls and applies JSON operations on eligible turns", async (t) => {
+test("memory extractor skips explicit memory and Bot creation tools and processes eligible turns", async (t) => {
   const root = await mkdtemp(join(tmpdir(), "paseo-mem-extract-"));
   t.after(() => rm(root, { recursive: true, force: true }));
   const { createStore } = await import("../server/store.ts");
@@ -188,6 +188,19 @@ test("memory extractor skips turns with explicit memory tool calls and applies J
     turnId: "t1",
   });
   assert.equal(helperRuns, 0);
+
+  for (const toolName of ["bot_import", "bot_create"]) {
+    await extractTurnMemories({
+      paseo: mockPaseo([
+        { turnId: "create", item: { type: "user_message", text: "Import this template for a new Bot." } },
+        { turnId: "create", item: { type: "tool_call", name: toolName } },
+        { turnId: "create", item: { type: "assistant_message", text: "The new Bot will write briefs." } },
+      ], "{}"),
+      memory, botId: "primary", agentId: "agent-1", workspaceId,
+      cwd: join(root, "bots", "primary", "workspace"), turnId: "create",
+    });
+    assert.equal(helperRuns, 0, "Bot creation and import should not extract memories into the current Bot");
+  }
 
   // Skip trivial ack
   await extractTurnMemories({

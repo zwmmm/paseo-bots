@@ -41,8 +41,10 @@ async function exists(path: string) {
   }
 }
 
+const frontMatter = /^---\r?\n([\s\S]*?)\r?\n---(?:\r?\n|$)/;
+
 function metadata(markdown: string) {
-  const header = /^---\r?\n([\s\S]*?)\r?\n---(?:\r?\n|$)/.exec(markdown);
+  const header = frontMatter.exec(markdown);
   const document = parseDocument(header?.[1] ?? "{}");
   const field = (key: string) => {
     const value = document.get(key);
@@ -230,19 +232,26 @@ export function createSkills(workspace: string, protectedRoot?: string) {
     };
     return { preview, revision: await readFile(join(path, "SKILL.md"), "utf8") };
   }
-  async function copyImported(picked: { path: string; skill: Skill }[]) {
+  async function copyImported(picked: { path: string; skill: Skill; body?: string }[]) {
     for (const { skill } of picked) if (await locate(skill.id)) throw new Error("SKILL_EXISTS");
     await ensureDestination(activePath);
     const stage = await mkdtemp(join(dirname(workspace), "skill-import-"));
     const moved: string[] = [];
     try {
-      for (const { path, skill } of picked) {
+      for (const { path, skill, body } of picked) {
         await cp(path, join(stage, skill.id), { recursive: true, filter: async (entry) => {
           if (entry.split("/").at(-1) === ".git") return false;
           const stat = await lstat(entry);
           if (!stat.isDirectory() && !stat.isFile()) throw new Error("INVALID_SKILL_RESOURCE");
           return true;
         } });
+        if (body !== undefined) {
+          const file = join(stage, skill.id, "SKILL.md");
+          const original = await readFile(file, "utf8");
+          const header = frontMatter.exec(original)?.[0];
+          if (!header) throw new Error("INVALID_SKILL_SOURCE");
+          await writeFile(file, header + (header.endsWith("\n") ? "\n" : "\n\n") + body + "\n");
+        }
       }
       for (const { skill } of picked) {
         const { source: origin, url, revision } = skill;

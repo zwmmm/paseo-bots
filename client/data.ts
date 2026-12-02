@@ -96,7 +96,9 @@ export function assistantErrorKey(code: string) {
     case "MEMORY_CONFLICT": return "stale";
     case "MEMORY_ID_REQUIRED": return "stale";
     case "INVALID_EXPIRES_AT": return "invalidExpiresAt";
+    case "BOT_IMPORT_EXPIRED": return "reviewImportExpired";
     case "REVIEW_NO_CHANGES": return "reviewNoChanges";
+    case "TASK_PROMPT_REQUIRED": return "reviewTaskPromptRequired";
     case "TASK_CADENCE_UNSUPPORTED": return "reviewInvalidTiming";
     case "SKILL_EXISTS": return "duplicate";
     case "INVALID_SKILL_SOURCE":

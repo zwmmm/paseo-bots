@@ -154,3 +154,73 @@ test("preserves saved and unset permissions when editing, resuming, or running a
     }
   }
 });
+
+test("new Bot task registration binds before activation, rolls back on failure, and recovers lost responses", async (t) => {
+  const { mkdtemp, rm } = await import("node:fs/promises");
+  const { tmpdir } = await import("node:os");
+  const { join } = await import("node:path");
+  const { createStore } = await import("../server/store.ts");
+  const { expiredBotScheduleRegistration, prepareNewBotSchedule } = await import("../server/schedules.ts");
+  const root = await mkdtemp(join(tmpdir(), "paseo-bot-task-registration-"));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const store = createStore(root);
+  const bot = await store.create({ name: "New Bot" });
+  const directory = join(root, "bots");
+  const records = new Map();
+  let creations = 0;
+  let failBinding = true;
+  let loseUpdate = true;
+  const daemon = {
+    listProviderModes: async () => ({ modes: [{ id: "auto" }] }),
+    scheduleList: async () => ({ schedules: [...records.values()] }),
+    async scheduleCreate(input) {
+      assert.equal(input.runOnCreate, false);
+      assert.notEqual(input.prompt, "Read notes");
+      assert.ok(Date.parse(input.expiresAt) > Date.now());
+      const schedule = { ...input, id: "schedule-" + ++creations };
+      records.set(schedule.id, schedule);
+      return { schedule };
+    },
+    async scheduleUpdate({ id, newAgentConfig, ...fields }) {
+      assert.deepEqual((await store.get(bot.id)).scheduleIds, [id]);
+      assert.equal(newAgentConfig.modeId, "auto");
+      assert.equal(newAgentConfig.cwd, directory);
+      Object.assign(records.get(id), fields);
+      if (loseUpdate) {
+        loseUpdate = false;
+        throw new Error("Lost response");
+      }
+      return { schedule: records.get(id) };
+    },
+    async scheduleDelete({ id }) { records.delete(id); return {}; },
+  };
+  const register = prepareNewBotSchedule({ action: "save", name: "Weekly", prompt: "Read notes",
+    cron: "0 9 * * 1", timezone: "Asia/Shanghai", agent: { provider: "codex", modeId: "auto" } });
+  const owner = async () => ({
+    directory, agentIds: [], scheduleIds: (await store.get(bot.id)).scheduleIds ?? [],
+    async setSchedule(id, owned) {
+      if (owned && failBinding) throw new Error("Cannot bind");
+      await store.setSchedule(bot.id, id, owned);
+    },
+  });
+  let connections = 0;
+  const connect = async (work) => {
+    connections++;
+    return work(daemon);
+  };
+  await assert.rejects(register(connect, await owner()), /Cannot bind/);
+  assert.equal(connections, 2);
+  assert.equal(records.size, 0);
+  assert.equal((await store.get(bot.id)).scheduleIds, undefined);
+  failBinding = false;
+  await register(connect, await owner());
+  await register(connect, await owner());
+  assert.equal(connections, 5);
+  assert.equal(creations, 2);
+  assert.deepEqual([...records.values()].map(({ id, prompt, cadence }) => [id, prompt, cadence]), [
+    ["schedule-2", "Read notes", { type: "cron", expression: "0 9 * * 1", timezone: "Asia/Shanghai" }],
+  ]);
+  assert.equal(expiredBotScheduleRegistration(records.get("schedule-2"), directory), false);
+  assert.deepEqual((await store.get(bot.id)).scheduleIds, ["schedule-2"]);
+  assert.equal((await store.get("primary")).scheduleIds, undefined);
+});

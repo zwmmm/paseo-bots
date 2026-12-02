@@ -249,6 +249,104 @@ async function saveTask(client: Daemon, owner: TaskOwner, input: SaveTask, previ
   }
 }
 
+const registrationPrompt = /^Paseo Bot schedule registration [0-9a-f-]{36}$/;
+
+export function expiredBotScheduleRegistration(schedule: ScheduleSummary, directory: string) {
+  return schedule.target.type === "new-agent" && schedule.target.config.cwd === directory &&
+    schedule.expiresAt !== null && Date.parse(schedule.expiresAt) <= Date.now() && registrationPrompt.test(schedule.prompt);
+}
+
+// The host creates active schedules. Keep the approved prompt and cadence out
+// of the schedule until its ID is registered to the new Bot.
+export function prepareNewBotSchedule(input: SaveTask) {
+  const registration = "Paseo Bot schedule registration " + randomUUID();
+  const cadence = { type: "cron" as const, expression: input.cron, timezone: input.timezone };
+  let scheduleId: string | undefined;
+
+  function isActivated(schedule: ScheduleSummary) {
+    return schedule.target.type === "new-agent" && input.agent !== undefined &&
+      isDeepStrictEqual(selectAgent(schedule.target.config), selectAgent(input.agent)) &&
+      schedule.expiresAt === null && schedule.prompt === input.prompt && isDeepStrictEqual(schedule.cadence, cadence);
+  }
+
+  return async (withDaemon: <T>(work: (client: Daemon) => Promise<T>) => Promise<T>, owner: TaskOwner) => {
+    const { directory, setSchedule, scheduleIds } = owner;
+    if (!directory || !setSchedule || !scheduleIds) throw new Error("TASK_AGENT_UNAVAILABLE");
+    validateCadence(input);
+
+    // Recover a lost create response by the unique temporary prompt.
+    async function findRegistration(client: Daemon) {
+      const { schedules } = checked(await client.scheduleList());
+      return schedules.find(({ id, prompt, target }) => target.type === "new-agent" &&
+        target.config.cwd === directory && (id === scheduleId || prompt === registration));
+    }
+
+    let submitted = false;
+    let bound = false;
+    try {
+      await withDaemon(async (client) => {
+        let existing = await findRegistration(client);
+        if (existing && existing.prompt !== registration) {
+          if (scheduleIds.includes(existing.id) && isActivated(existing)) return;
+          throw new Error("TASK_OPERATION_FAILED");
+        }
+        const agent = await plannedAgent(client, owner, input.agent);
+        if (!agent) throw new Error("TASK_AGENT_UNAVAILABLE");
+        await mkdir(directory, { recursive: true, mode: 0o700 });
+        if (existing && expiredBotScheduleRegistration(existing, directory)) {
+          await setSchedule(existing.id, false);
+          checked(await client.scheduleDelete({ id: existing.id }));
+          existing = undefined;
+        }
+        if (scheduleId && !existing && scheduleIds.includes(scheduleId)) await setSchedule(scheduleId, false);
+        scheduleId = existing?.id;
+        submitted = true;
+        if (!scheduleId) {
+          const registrationMonth = (new Date().getUTCMonth() + 6) % 12 + 1;
+          const { schedule } = checked(await client.scheduleCreate({
+            name: input.name, prompt: registration,
+            cadence: { type: "cron", expression: "0 0 1 " + registrationMonth + " *", timezone: "UTC" },
+            target: { type: "new-agent", config: { ...agent, cwd: directory, title: input.name, archiveOnFinish: true } },
+            expiresAt: new Date(Date.now() + 120_000).toISOString(),
+            runOnCreate: false,
+          }));
+          if (!schedule) throw new Error("TASK_OPERATION_FAILED");
+          scheduleId = schedule.id;
+        }
+        await setSchedule(scheduleId, true);
+        bound = true;
+        checked(await client.scheduleUpdate({
+          id: scheduleId, prompt: input.prompt, cadence, expiresAt: null,
+          newAgentConfig: { ...agent, model: agent.model ?? null, thinkingOptionId: agent.thinkingOptionId ?? null,
+            cwd: directory, archiveOnFinish: true },
+        }));
+      });
+    } catch (error) {
+      if (!submitted) throw error;
+      // The request may have reached the host even if its connection closed.
+      const active = await withDaemon(async (client) => {
+        const current = await findRegistration(client);
+        if (bound && current && isActivated(current)) return true;
+        if (current?.prompt === registration) {
+          scheduleId = current.id;
+          await setSchedule(scheduleId, false);
+          checked(await client.scheduleDelete({ id: scheduleId }));
+        } else if (!current && scheduleId) {
+          await setSchedule(scheduleId, false);
+        } else {
+          return false;
+        }
+        scheduleId = undefined;
+        return false;
+      }).catch((cleanupError) => {
+        console.warn("Could not clean up Bot schedule registration", scheduleId, cleanupError);
+        return false;
+      });
+      if (!active) throw error;
+    }
+  };
+}
+
 export async function applyTaskChange(client: Daemon, owner: TaskOwner, input: TaskChange) {
   if (input.action === "save") {
     await saveTask(client, owner, input, input.id ? await ownedTask(client, owner, input.id) : undefined);

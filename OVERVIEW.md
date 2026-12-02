@@ -4,6 +4,8 @@ Paseo Bots adds personal bots to the default sidebar. Open or resume a native Ag
 
 Rename the built-in Ally bot, create more bots, and manage bots on connected hosts that have the plugin installed. Bot data stays on the owning host. Profile settings include the avatar, color, role, optional delegation note, and a collapsible area for the provider, model, thinking level, permission mode, and provider options. The choices come from the bot's host. New bot sessions use the saved settings.
 
+Choose Import from Marketplace in the sidebar to create a bot from a public OpenBot Agent detail page or an Octop expert ZIP link. Selecting Import Bot downloads the public listing or ZIP and its included or version-pinned Skills from the selected market. The plugin saves the role and private Skill files on the bot’s host without running downloaded scripts or starting an Agent.
+
 Start a message with `@Bot Name` and a task to delegate it to another bot on the same host. A bot can also look for a specialist by reading current delegation notes. Bots with an empty note can still receive direct mentions. Each task opens as a separate native subagent with the target bot's role, memory, private Skills, and runtime settings. Its first result returns to the original chat. Open the Subagents panel to see the task and respond to its permission requests.
 
 Paseo Bots requires Paseo 0.17.5 or later and npm on the host to fetch locked dependencies. Chat-based management and delegation require Paseo tools to be enabled in the agent session. Remote Skill imports require Git and outbound access to GitHub. Installed bots, settings, task histories, and private files belong to their respective hosts.

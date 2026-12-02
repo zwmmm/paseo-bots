@@ -125,8 +125,8 @@ export function Button({ theme, label, onPress, icon, primary, danger, disabled,
   );
 }
 
-export function ActionBar({ leading, children, alignBottom }: { leading?: ReactNode; children: ReactNode; alignBottom?: boolean }) {
-  return <View style={{ ...wrapRow, alignItems: alignBottom ? "flex-end" : wrapRow.alignItems,
+export function ActionBar({ leading, children }: { leading?: ReactNode; children: ReactNode }) {
+  return <View style={{ ...wrapRow,
     justifyContent: leading ? "space-between" : "flex-end", paddingTop: 8 }}>
     {leading && <View style={wrapRow}>{leading}</View>}
     <View style={{ ...wrapRow, justifyContent: "flex-end", marginLeft: "auto" }}>{children}</View>

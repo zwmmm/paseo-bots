@@ -8,9 +8,11 @@ export const portraitChoices = ["bean", "square", "cushion", "bun", "diamond", "
 const portrait = z.enum(portraitChoices);
 const botId = z.string().regex(/^(?:primary|[0-9a-f-]{36})$/);
 const id = z.string().min(1).max(160);
-const name = z.string().trim().min(1).max(80);
+const storedName = z.string().min(1).max(80).refine((value) => value.trim().length > 0);
+const name = z.string().trim().pipe(storedName);
 const content = z.string().trim().min(1).max(32_000);
-const role = z.string().trim().max(16_000);
+const storedRole = z.string().max(16_000);
+const role = z.string().trim().pipe(storedRole);
 const color = z.string().regex(/^#[0-9A-Fa-f]{6}$/);
 const taskAgent = z.object({ provider: id, model: id.optional(), modeId: id.optional(), thinkingOptionId: id.optional() });
 export type TaskAgent = z.infer<typeof taskAgent>;
@@ -72,7 +74,8 @@ const memory = z.object({
   accessCount: z.number().int().min(0),
   history: z.array(memoryHistoryItem),
 });
-const bot = profileResult.extend({ memoryEnabled: z.boolean().default(true), id: botId, primary: z.boolean(), agentId: id.nullable(),
+const bot = profileResult.extend({
+  name: storedName, role: storedRole, memoryEnabled: z.boolean().default(true), id: botId, primary: z.boolean(), agentId: id.nullable(),
   unread: z.object({ id, failed: z.boolean(), permission: z.literal(true).optional(), agentId: id.optional() }).optional(),
   running: z.boolean().optional(),
   waiting: z.boolean().optional(),

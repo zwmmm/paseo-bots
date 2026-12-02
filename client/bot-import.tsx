@@ -1,8 +1,8 @@
-import { useId, useRef, useState } from "react";
+import { Fragment, useId, useRef, useState } from "react";
 import { ExternalLink, Icon, Modal, useToast } from "@getpaseo/plugin/client/ui";
 import { Pressable, Text, View } from "react-native";
 import type { AssistantData } from "./data";
-import { octopMarketUrl } from "./strings";
+import { botMarkets } from "./strings";
 import { ActionBar, Button, Field, ModalText, Status, UiMetrics, row, useUiMetrics, type Theme } from "./ui";
 
 export function AddBotMenu({ theme, t, compact, onCreate, onImport }: {
@@ -32,6 +32,7 @@ const errorMessages = [
   ["BOT_IMPORT_INVALID_LINK", "botImportInvalidLink"],
   ["BOT_IMPORT_UNSUPPORTED_SOURCE", "botImportUnsupportedSource"],
   ["BOT_IMPORT_INVALID_OCTOP_LINK", "botImportInvalidOctopLink"],
+  ["BOT_IMPORT_INVALID_OPENBOT_LINK", "botImportInvalidOpenBotLink"],
   ["BOT_IMPORT_DOWNLOAD_FAILED", "botImportDownloadFailed"],
   ["BOT_IMPORT_INVALID_PACKAGE", "botImportInvalidPackage"],
   ["BOT_IMPORT_SAVE_FAILED", "botImportSaveFailed"],
@@ -82,10 +83,17 @@ export function BotImportDialog({ theme, data: { call, t }, onClose, onImported 
           describedBy={error ? descriptionId : undefined} hideLabel />
         {error && <View nativeID={descriptionId}><Status theme={theme} text={error} /></View>}
       </View>
-      <ActionBar alignBottom leading={
-        <ExternalLink href={octopMarketUrl} accessibilityLabel={t("octopMarket")}>
-          <ModalText theme={theme} size="caption" muted>{t("octopMarket")}</ModalText>
-        </ExternalLink>
+      <ActionBar leading={
+        <View style={{ flexDirection: "row", alignItems: "center" }}>
+          {botMarkets.map(({ url, label, name }, index) => <Fragment key={url}>
+            {index > 0 && <View aria-hidden><ModalText theme={theme} size="caption" muted>{t("marketSeparator")}</ModalText></View>}
+            <ExternalLink href={url} accessibilityLabel={t(label)}>
+              <ModalText theme={theme} size="caption" muted>
+                <Text style={{ textDecorationLine: "underline" }}>{t(name)}</Text>
+              </ModalText>
+            </ExternalLink>
+          </Fragment>)}
+        </View>
       }>
         <Button theme={theme} outline label={t("cancel")} disabled={pending} onPress={close} />
         <Button theme={theme} label={t(pending ? "importingBot" : "importBot")} primary busy={pending}

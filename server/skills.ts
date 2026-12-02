@@ -51,9 +51,10 @@ function metadata(markdown: string) {
   return { id: field("name"), description: field("description"), body: markdown.slice(header?.[0].length ?? 0).trim(), document };
 }
 
-export function readLocalSkill(markdown: string): Skill | null {
-  const { id, description, body, document } = metadata(markdown);
-  if (document.errors.length || !validName.test(id) || id.length > 64) return null;
+export function readLocalSkill(markdown: string, installedId?: string): Skill | null {
+  const { id: name, description, body, document } = metadata(markdown);
+  const id = installedId ?? name;
+  if (document.errors.length || !name || !validName.test(id) || id.length > 64) return null;
   return { id, description, body, enabled: true, source: "local" };
 }
 

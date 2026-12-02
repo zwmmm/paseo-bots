@@ -89,10 +89,14 @@ function ProfileEditor({ theme, data, bot, hostId, hosts, currentHostId, current
   async function save() {
     if (!name.trim()) return setError(t("incomplete"));
     if (!bot && !selectedHostAvailable) return setError(t("hostUnavailable"));
-    const profile = { name, role, portrait, color, delegationNote, agentConfig };
+    const profile = { portrait, color, delegationNote, agentConfig };
     const result = await change(bot
-      ? { op: "update", id: bot.id, profile, hostId }
-      : { op: "create", profile, hostId: selectedHostId });
+      ? { op: "update", id: bot.id, hostId, profile: {
+        ...profile,
+        ...(name !== bot.name && { name }),
+        ...(role !== bot.role && { role }),
+      } }
+      : { op: "create", profile: { ...profile, name, role }, hostId: selectedHostId });
     if (result) onClose();
   }
   if (bot && confirmDelete) return <ConfirmDelete {...{ theme, data }} title={t("removeBot")}

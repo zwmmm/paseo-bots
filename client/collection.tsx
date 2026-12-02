@@ -1,10 +1,11 @@
 import { useMemo, useState } from "react";
 import { useQuery, type UseQueryResult } from "@tanstack/react-query";
 import { Icon, SettingsCard, SettingsSelect, SettingsSwitch, TextInput } from "@getpaseo/plugin/client/ui";
-import { Pressable, View } from "react-native";
+import { Linking, Pressable, View } from "react-native";
 import { MEMORY_CATEGORIES, scheduleAgentDefaults, skillId, type BotAgentConfig, type Memory, type MemoryCategory, type Skill, type Task } from "../shared/bots";
-import type { AssistantData, AssistantResult } from "./data";
+import { assistantErrorKey, type AssistantData, type AssistantResult } from "./data";
 import { categoryMessageKey, countMemoryFilters, filterMemories, isMemoryExpired, MEMORY_FILTER_ORDER, parseTagInput, type MemoryFilter } from "./memory-filter";
+import { HubReviewDetails } from "./review-panel";
 import { useScheduleAgent } from "./schedule-agent";
 import { parseTiming, repeatOptions, toCron, type Repeat, type ScheduleTiming } from "./schedule-timing";
 import { ActionBar, Button, ConfirmDelete, Field, ModalLoading, ModalState, ModalText, Muted, Status, row, wrapRow, useUiMetrics, type Theme } from "./ui";
@@ -120,6 +121,7 @@ export function Collection({ theme, id, data, locale, tab, details, hostId }: Pr
   const memoryBot = tab === "memory" ? details.data?.bot : undefined;
 
   return <View style={{ gap: 16 }}>
+    {tab === "tasks" && <ModalText theme={theme} strong>{t("scheduledTasks")}</ModalText>}
     {memoryBot && <SettingsCard>
       <SettingsSwitch label={t("memoryEnabled")} value={memoryBot.memoryEnabled}
         disabled={data.pending || details.isFetching} onValueChange={async (memoryEnabled) => {
@@ -188,6 +190,114 @@ export function Collection({ theme, id, data, locale, tab, details, hostId }: Pr
       icon={tab === "memory" ? "NotebookPen" : tab === "skills" ? "Layers" : "CalendarClock"}>
       {actions}
     </ModalState>}
+    {tab === "tasks" && <HubEventTasks {...{ theme, id, hostId }} data={scoped} />}
+  </View>;
+}
+
+function HubEventTasks({ theme, id, data, hostId }: Props & { hostId?: string }) {
+  const { t } = data;
+  const [cursor, setCursor] = useState<string>();
+  const [targetToRecheck, setTargetToRecheck] = useState<string>();
+  const query = useQuery({
+    queryKey: ["assistants", id, "hub-triggers", hostId, cursor],
+    queryFn: () => data.call({ op: "tasks", id, change: { action: "list_hub_triggers", cursor } }),
+    retry: false,
+  });
+  const bindings = useQuery({
+    queryKey: ["assistants", id, "event-tasks", hostId],
+    queryFn: () => data.call({ op: "tasks", id, change: { action: "list", kind: "event" } }),
+    retry: false,
+  });
+  const [review, setReview] = useState<AssistantResult["hubReview"]>();
+  const [reviewError, setReviewError] = useState("");
+  const [working, setWorking] = useState(false);
+
+  async function changeBinding(action: { action: "review_hub_bind"; triggerRef: string } |
+    { action: "review_hub_unbind"; bindingId: string } |
+    { action: "resolve_hub_review"; id: string; decision: "confirm" | "discard" }) {
+    if (working) return;
+    setWorking(true);
+    setReviewError("");
+    try {
+      const result = await data.call({ op: "tasks", id, change: action });
+      setReview(result.hubReview);
+      if (action.action === "resolve_hub_review" && !result.hubReview) await bindings.refetch();
+    } catch (error) {
+      setReviewError(data.label(error));
+    } finally {
+      setWorking(false);
+    }
+  }
+
+  async function refreshTriggers() {
+    void bindings.refetch();
+    if (cursor && !targetToRecheck) {
+      setCursor(undefined);
+      return;
+    }
+    const refreshed = await query.refetch();
+    if (refreshed.data?.hubTriggers?.some(({ triggerRef, status }) => triggerRef === targetToRecheck && status === "available")) {
+      setTargetToRecheck(undefined);
+      await changeBinding({ action: "review_hub_bind", triggerRef: targetToRecheck! });
+    }
+  }
+
+  if (review) return <View style={{ gap: 12 }}>
+    <ModalText theme={theme} strong>{review.trigger.name}</ModalText>
+    <HubReviewDetails draft={review} {...{ theme, t }} showPrompt />
+    <Status theme={theme} text={reviewError} />
+    <ActionBar>
+      <Button theme={theme} outline label={t("cancel")} disabled={working}
+        onPress={() => void changeBinding({ action: "resolve_hub_review", id: review.id, decision: "discard" })} />
+      <Button theme={theme} primary label={t(review.action === "bind" ? "hubBind" : "hubUnbind")} busy={working}
+        onPress={() => void changeBinding({ action: "resolve_hub_review", id: review.id, decision: "confirm" })} />
+    </ActionBar>
+  </View>;
+  const result = query.isError || query.isFetching ? undefined : query.data;
+  return <View style={{ gap: 8, paddingTop: 12, borderTopWidth: 1, borderColor: theme.colors.border }}>
+    <ModalText theme={theme} strong>{t("eventTasks")}</ModalText>
+    <Status theme={theme} text={reviewError} />
+    {bindings.data?.eventTasks?.map((binding) => <View key={binding.id} style={{ gap: 4 }}>
+      <ModalText theme={theme} strong>{binding.trigger.name}</ModalText>
+      <Muted theme={theme}>{t(binding.state === "ready" ? "hubReadiness" : binding.state === "changed" ? "hubNeedsReview" :
+        binding.state === "unknown" ? "hubNotConnected" : "hubTriggerUnavailable")}</Muted>
+      {binding.latest && <Muted theme={theme}>{t(binding.latest === "completed" ? "finished" :
+        binding.latest === "permission" ? "scheduleRunPermission" : "scheduleRunFailed")}</Muted>}
+      <View style={wrapRow}>
+        <Button theme={theme} outline label={t("hubUnbind")} disabled={working}
+          onPress={() => void changeBinding({ action: "review_hub_unbind", bindingId: binding.id })} />
+      </View>
+    </View>)}
+    {query.isPending && <ModalLoading theme={theme} label={t("loading")} />}
+    {(bindings.isError || query.isError || result?.hubAccessUnknown) && <Status theme={theme} text={t("hubNotConnected")} />}
+    {result?.hubTriggers?.length === 0 && <Muted theme={theme}>{t("hubNoTriggers")}</Muted>}
+    {result?.hubTriggers?.map((trigger) => <View key={trigger.triggerRef} style={{ gap: 4, paddingVertical: 8 }}>
+      <ModalText theme={theme} strong>{trigger.name}</ModalText>
+      <Muted theme={theme}>{trigger.event}</Muted>
+      {trigger.status === "available" ? <View style={wrapRow}>
+        <Button theme={theme} outline label={t("hubBind")} disabled={working}
+          onPress={() => void changeBinding({ action: "review_hub_bind", triggerRef: trigger.triggerRef })} />
+      </View> : <Muted theme={theme}>{t(assistantErrorKey(trigger.status))}</Muted>}
+      {trigger.status === "TARGET_MISMATCH" && <>
+        <ModalText theme={theme}>{t("hubExecutionHost")} · {trigger.target}</ModalText>
+        {result.hubUrl && trigger.organizationSlug && <View style={wrapRow}>
+          <Button theme={theme} outline icon="ExternalLink" label={t("hubOpenTrigger")}
+            onPress={() => {
+              const path = "/o/" + encodeURIComponent(trigger.organizationSlug!) + "/triggers/" + trigger.triggerRef;
+              setTargetToRecheck(trigger.triggerRef);
+              void Linking.openURL(new URL(path, result.hubUrl).toString()).catch(() => data.setError(t("failed")));
+            }} />
+        </View>}
+      </>}
+    </View>)}
+    <View style={wrapRow}>
+      {result?.hubUrl && <Button theme={theme} outline icon="ExternalLink" label={t("hubOpen")}
+        onPress={() => void Linking.openURL(result.hubUrl!).catch(() => data.setError(t("failed")))} />}
+      {result?.nextCursor && <Button theme={theme} label={t("hubLoadMore")}
+        onPress={() => setCursor(result.nextCursor)} />}
+      <Button theme={theme} quiet label={t("hubRefresh")} disabled={query.isFetching || bindings.isFetching}
+        onPress={() => void refreshTriggers()} />
+    </View>
   </View>;
 }
 

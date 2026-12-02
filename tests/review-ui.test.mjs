@@ -20,11 +20,3 @@ test("edits show signed line changes and omit unchanged sections", async () => {
     { kind: "add", before: null, after: 12, text: "Add next steps." },
   ]);
 });
-
-test("the preview is centered above the composer and shrinks toward the top of the pane", async () => {
-  const { reviewPosition } = await import("../client/review-position.ts");
-  assert.deepEqual(reviewPosition({ left: 420, width: 800, bottom: 294, boundaryTop: 60 }, 900),
-    { left: 520, bottom: 606, width: 600, maxHeight: 218 });
-  assert.deepEqual(reviewPosition({ left: 16, width: 370, bottom: 594, boundaryTop: 72 }, 874),
-    { left: 16, bottom: 280, width: 370, maxHeight: 506 });
-});

@@ -2,7 +2,7 @@ import { useQuery } from "@tanstack/react-query";
 import { useHosts, usePaseo, useTranslation, type PluginClientContext, type PluginTimelineItemProps } from "@getpaseo/plugin/client";
 import { Icon, Markdown, Modal } from "@getpaseo/plugin/client/ui";
 import { useState } from "react";
-import { View } from "react-native";
+import { Linking, View } from "react-native";
 import type { z } from "zod";
 import type { scheduledResult } from "../shared/bots";
 import { useAssistantData } from "./data";
@@ -21,6 +21,7 @@ export function ScheduledResult(props: Props) {
     {data.state === "completed" ? <View style={{ gap: 8, paddingVertical: 8 }}>
       <ModalText theme={theme} strong>{data.name || t("scheduleResult")}</ModalText>
       {data.text && <Markdown>{data.text}</Markdown>}
+      {data.hubUrl && <HubActivity theme={theme} url={data.hubUrl} label={t("hubRunLink")} />}
     </View> : <ScheduleNotice {...props} />}
   </UiMetrics>;
 }
@@ -90,6 +91,7 @@ function ScheduleNotice({ item: { data }, theme, host, openScreen }: Props) {
           onPress={() => void open()} />
       </View>}
     </View>}
+    {data.hubUrl && <HubActivity theme={theme} url={data.hubUrl} label={t("hubRunLink")} />}
     {settingsOpen && connected && botId && task?.agent && <Modal open title={t("schedulePermissions")}
       onOpenChange={(visible) => { if (!visible) setSettingsOpen(false); }}>
       <Modal.Content contentContainerStyle={{ paddingHorizontal: inset, paddingVertical: 20 }}>
@@ -97,5 +99,12 @@ function ScheduleNotice({ item: { data }, theme, host, openScreen }: Props) {
           onClose={() => setSettingsOpen(false)} />
       </Modal.Content>
     </Modal>}
+  </View>;
+}
+
+function HubActivity({ theme, url, label }: { theme: Props["theme"]; url: string; label: string }) {
+  return <View style={{ alignSelf: "flex-start" }}>
+    <Button theme={theme} quiet label={label} icon="ExternalLink"
+      onPress={() => void Linking.openURL(url).catch(() => undefined)} />
   </View>;
 }

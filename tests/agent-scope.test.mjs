@@ -80,6 +80,7 @@ test("only the Bot's bound or pending Agent receives its prompt and tools", asyn
     },
     agents: {
       ref: (id) => ({
+        id,
         setMetadata: async (patch) => { metadataUpdates.push({ id, patch }); },
         refresh: async () => ({ agent: { id, cwd, workspaceId: workspace.id, background: false, parentAgentId: null, metadata } }),
         timeline: {
@@ -124,7 +125,21 @@ test("only the Bot's bound or pending Agent receives its prompt and tools", asyn
     request: { config: { provider: "codex", cwd, internal: true }, metadata: {}, workspaceId: "wks-1" },
   });
   assert.equal(createdInternal, undefined);
-  assert.ok((await rpc({ op: "open", id: "primary" }, { paseo })).agent.id);
+  await t.test("a Hub launch in a Bot directory does not inherit the Bot", async () => {
+    const hubAgentId = "hub-demo";
+    const launch = await createBefore({ request: { config: { provider: "codex", cwd }, metadata: {},
+      env: { PASEO_HUB_CONFIG_JSON: "{}" }, workspaceId: workspace.id } });
+    const resumed = request(hubAgentId, launch.metadata);
+    await open({ request: resumed }, { paseo });
+    assert.deepEqual(resumed.tools, []);
+    assert.equal(resumed.appendSystemPrompt, undefined);
+    const sameWorkspace = { ...paseo, agents: { ...paseo.agents, list: async () => ({ entries: [{ agent: {
+      id: hubAgentId, cwd, workspaceId: workspace.id, background: false, metadata: launch.metadata,
+    } }] }) } };
+    const { agent } = await rpc({ op: "open", id: "primary" }, { paseo: sameWorkspace });
+    assert.ok(agent?.id);
+    assert.notEqual(agent.id, hubAgentId);
+  });
   assert.deepEqual(createdWorkspaces, [{ kind: "directory", path: cwd, projectId: "project" }]);
   assert.ok(opened.tools.some(({ name }) => name === "bot_mem_ls"));
   assert.ok(!opened.tools.some(({ name }) => name === "bot_memory"));

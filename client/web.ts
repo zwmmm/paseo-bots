@@ -1,5 +1,4 @@
 import { Platform } from "react-native";
-import type { ReviewAnchor } from "./review-position";
 
 const settingsKey = "@paseo:app-settings";
 type WebTypographyStorage = {
@@ -73,106 +72,30 @@ export function subscribeToUiTypography(listener: () => void) {
   };
 }
 
-type WebAnchorElement = {
-  parentElement: WebAnchorElement | null;
-  getBoundingClientRect(): { left: number; top: number; bottom: number; width: number; height: number };
-  closest(selector: string): WebAnchorElement | null;
-  querySelectorAll(selector: string): Iterable<WebAnchorElement>;
+type WebElement = {
+  parentElement: WebElement | null;
+  clientHeight: number;
 };
 
-export function readComposerAnchor(marker: unknown): ReviewAnchor | null {
-  if (Platform.OS !== "web") return null;
-  const icon = marker as WebAnchorElement | null;
-  const pill = icon?.closest('button, [role="button"]') ?? icon?.closest('[data-testid="composer-track-scroll"]');
-  if (!pill) return null;
-  const { bottom, height } = pill.getBoundingClientRect();
-  if (height <= 0) return null;
-  let pane = icon?.parentElement;
-  while (pane) {
-    const composers = [...pane.querySelectorAll('[data-testid="message-input-root"]')]
-      .map((node) => node.getBoundingClientRect()).filter(({ width, height }) => width > 0 && height > 0);
-    if (composers.length > 1) return null;
-    if (composers.length === 1) {
-      const [{ left, width }] = composers;
-      return { left, width, bottom, boundaryTop: Math.max(0, pane.getBoundingClientRect().top) };
-    }
-    pane = pane.parentElement;
-  }
-  return null;
-}
-
-type WebPopover = {
-  closest(selector: string): WebPopover | null;
-  matches(selector: string): boolean;
-  parentElement: WebPopover | null;
-  querySelector(selector: string): WebPopover | null;
-  style: { position: string; margin: string; top: string; right: string };
-  setAttribute(name: string, value: string): void;
-  removeAttribute(name: string): void;
-  showPopover?(): void;
-  hidePopover?(): void;
-};
-
-type ComposerTrigger = {
-  closest(selector: string): ComposerTrigger | null;
-  addEventListener(type: "click", listener: (event: { stopPropagation(): void }) => void, capture: boolean): void;
-  removeEventListener(type: "click", listener: (event: { stopPropagation(): void }) => void, capture: boolean): void;
-};
-
-function reviewModalRoot(preview: WebPopover) {
-  const dialog = preview.closest('[aria-modal="true"]');
-  const focusTrap = dialog?.parentElement?.parentElement;
-  // The Web Modal's full-screen focus trap also intercepts clicks during exit.
-  return focusTrap?.querySelector(':scope > [role="presentation"][tabindex]') ? focusTrap : dialog ?? preview;
-}
-
-export function setReviewModalInert(panel: unknown, inert: boolean) {
-  if (Platform.OS !== "web" || !panel) return;
-  const modal = reviewModalRoot(panel as WebPopover);
-  if (inert) modal.setAttribute("inert", "");
-  else modal.removeAttribute("inert");
-}
-
-export function allowReviewReopen(marker: unknown, reopen: () => void) {
+export function observeChatViewport(card: unknown, update: (height: number) => void) {
   if (Platform.OS !== "web") return;
-  const trigger = (marker as ComposerTrigger | null)?.closest('button, [role="button"]');
-  // The host action's spinner replaces the pill icon that owns this overlay.
-  const reverse = (event: { stopPropagation(): void }) => {
-    event.stopPropagation();
-    reopen();
+  const browser = globalThis as unknown as {
+    getComputedStyle(node: WebElement): { overflowY: string };
+    ResizeObserver: new (callback: () => void) => { observe(node: WebElement): void; disconnect(): void };
   };
-  trigger?.addEventListener("click", reverse, true);
-  return () => trigger?.removeEventListener("click", reverse, true);
-}
-
-type MotionPreference = {
-  readonly matches: boolean;
-  addEventListener(type: "change", listener: () => void): void;
-  removeEventListener(type: "change", listener: () => void): void;
-};
-
-export function webMotionPreference() {
-  if (Platform.OS !== "web") return;
-  const browser = globalThis as { matchMedia?: (query: string) => MotionPreference };
-  return browser.matchMedia?.("(prefers-reduced-motion: reduce)");
-}
-
-export function showReviewAboveChat(panel: unknown) {
-  if (Platform.OS !== "web") return;
-  const element = panel as WebPopover | null;
-  if (!element?.showPopover) return;
-  element.setAttribute("popover", "manual");
-  try {
-    element.showPopover();
-    Object.assign(element.style, { position: "fixed", margin: "0", top: "auto", right: "auto" });
-  } catch {
-    element.removeAttribute("popover");
+  const node = card as WebElement | null;
+  if (!node) return;
+  let viewport = node.parentElement;
+  while (viewport && !/^(auto|scroll)$/.test(browser.getComputedStyle(viewport).overflowY)) {
+    viewport = viewport.parentElement;
   }
-}
-
-export function hideReviewAboveChat(panel: unknown) {
-  if (Platform.OS !== "web") return;
-  const element = panel as WebPopover | null;
-  setReviewModalInert(element, true);
-  if (element?.hidePopover && element.matches(":popover-open")) element.hidePopover();
+  if (!viewport) return;
+  const scrollport = viewport;
+  const measure = () => {
+    if (scrollport.clientHeight > 0) update(scrollport.clientHeight);
+  };
+  const observer = new browser.ResizeObserver(measure);
+  observer.observe(scrollport);
+  measure();
+  return () => observer.disconnect();
 }

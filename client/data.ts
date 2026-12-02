@@ -73,6 +73,10 @@ function refresh(cache: QueryClient, target: ChangeTarget) {
   const area = target.area === "profile" ? "details" : target.area;
   const scope = ["assistants", target.id, area];
   const detail = cache.invalidateQueries({ queryKey: target.hostId ? [...scope, target.hostId] : scope });
+  if (target.area === "tasks") {
+    const eventScope = ["assistants", target.id, "event-tasks"];
+    return Promise.all([detail, cache.invalidateQueries({ queryKey: target.hostId ? [...eventScope, target.hostId] : eventScope })]);
+  }
   return target.area === "profile" ? Promise.all([detail, cache.invalidateQueries(list)]) : detail;
 }
 
@@ -85,6 +89,12 @@ export function useAssistantChanges() {
 
 export function assistantErrorKey(code: string) {
   switch (code) {
+    case "TRIGGER_CHANGED": return "hubNeedsReview";
+    case "ALREADY_BOUND": return "hubAlreadyBound";
+    case "HUB_NOT_CONNECTED": return "hubNotConnected";
+    case "BOT_EXECUTION_UNAVAILABLE": return "hubExecutionUnavailable";
+    case "TRIGGER_NOT_AVAILABLE": return "hubTriggerUnavailable";
+    case "TARGET_MISMATCH": return "hubTargetMismatch";
     case "PRIMARY_ASSISTANT": return "updateAssistantHost";
     case "ASSISTANT_BUSY": return "assistantBusy";
     case "BOT_AGENT_UNAVAILABLE": return "botAgentUnavailable";

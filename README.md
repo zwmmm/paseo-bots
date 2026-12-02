@@ -15,7 +15,7 @@ Add personal bots to the default Paseo sidebar. Each bot has a native Agent chat
 - **Long-term memory.** Ask a bot to remember, update, or forget information. Search and filter memories, edit their details, pin important items, and archive or restore entries in settings. Memory can be disabled per bot, and automatic extraction can be disabled for the host.
 - **Private Skills.** Save reusable workflows in chat or edit them in settings. Enable, disable, restore, or delete Skills. Import from a public GitHub repository, skills.sh, or a folder on the bot's host.
 - **Schedules.** Create, edit, pause, resume, or run a recurring task from chat or settings. New Paseo Heartbeats run a separate Agent and post results back to the bot's chat. The editor starts with the bot's model settings. Each schedule saves its own settings and permission mode. The host needs to be online when it runs.
-- **Chat review.** Confirm proposed bot profile changes in the composer. Review Skill and schedule changes according to the host's approval settings. Skill edits show a text diff. Schedule creation and permission changes requested in chat always require confirmation.
+- **Chat review.** Confirm bot creation and profile proposals where they appear in chat. Review Skill and schedule changes according to the host's approval settings. Skill edits show a text diff. Schedule creation and permission changes requested in chat always require confirmation.
 - **Appearance and language.** The sidebar and dialogs follow Paseo's theme and support English and Simplified Chinese. On desktop, hover over a bot or focus its settings button. On touch layouts the settings button stays visible.
 
 ## Try it
@@ -45,6 +45,12 @@ Add personal bots to the default Paseo sidebar. Each bot has a native Agent chat
 ## Install
 
 Enable plugins on the Paseo host, then install **Paseo Bots** from the plugin catalog. Chat-based management and delegation require Paseo tools in the agent session. Enable **Inject Paseo tools into agents** under the host's **Tools & prompts** settings if needed.
+
+## Hub event tasks
+
+In the Bot's **Tasks** settings, **Event tasks** lists triggers from the host's connected Hub. With trusted execution identity available on both Hub and the daemon, you can bind a single-event trigger that starts a new Agent on that host. Confirm the binding in Settings or in the requesting chat. Hub remains responsible for trigger and delivery management.
+
+For discovery, create an organization API key with the `configuration:validate` and `runs:read` scopes in Hub. On the daemon host, store JSON with fields `origin` (the enrolled Hub origin) and `apiKey` in `<PASEO_HOME>/plugin-data/personal-assistants/hub-read.json`. Restrict the file to the daemon user with mode `0600`. Refresh the list after configuring the key. To include a text summary in the original chat, a running task can pass a short report as the optional output of Hub’s `finish_execution` tool.
 
 ## Local development
 

@@ -102,11 +102,60 @@ export function readComposerAnchor(marker: unknown): ReviewAnchor | null {
 }
 
 type WebPopover = {
+  closest(selector: string): WebPopover | null;
+  matches(selector: string): boolean;
+  parentElement: WebPopover | null;
+  querySelector(selector: string): WebPopover | null;
   style: { position: string; margin: string; top: string; right: string };
   setAttribute(name: string, value: string): void;
   removeAttribute(name: string): void;
   showPopover?(): void;
+  hidePopover?(): void;
 };
+
+type ComposerTrigger = {
+  closest(selector: string): ComposerTrigger | null;
+  addEventListener(type: "click", listener: (event: { stopPropagation(): void }) => void, capture: boolean): void;
+  removeEventListener(type: "click", listener: (event: { stopPropagation(): void }) => void, capture: boolean): void;
+};
+
+function reviewModalRoot(preview: WebPopover) {
+  const dialog = preview.closest('[aria-modal="true"]');
+  const focusTrap = dialog?.parentElement?.parentElement;
+  // The Web Modal's full-screen focus trap also intercepts clicks during exit.
+  return focusTrap?.querySelector(':scope > [role="presentation"][tabindex]') ? focusTrap : dialog ?? preview;
+}
+
+export function setReviewModalInert(panel: unknown, inert: boolean) {
+  if (Platform.OS !== "web" || !panel) return;
+  const modal = reviewModalRoot(panel as WebPopover);
+  if (inert) modal.setAttribute("inert", "");
+  else modal.removeAttribute("inert");
+}
+
+export function allowReviewReopen(marker: unknown, reopen: () => void) {
+  if (Platform.OS !== "web") return;
+  const trigger = (marker as ComposerTrigger | null)?.closest('button, [role="button"]');
+  // The host action's spinner replaces the pill icon that owns this overlay.
+  const reverse = (event: { stopPropagation(): void }) => {
+    event.stopPropagation();
+    reopen();
+  };
+  trigger?.addEventListener("click", reverse, true);
+  return () => trigger?.removeEventListener("click", reverse, true);
+}
+
+type MotionPreference = {
+  readonly matches: boolean;
+  addEventListener(type: "change", listener: () => void): void;
+  removeEventListener(type: "change", listener: () => void): void;
+};
+
+export function webMotionPreference() {
+  if (Platform.OS !== "web") return;
+  const browser = globalThis as { matchMedia?: (query: string) => MotionPreference };
+  return browser.matchMedia?.("(prefers-reduced-motion: reduce)");
+}
 
 export function showReviewAboveChat(panel: unknown) {
   if (Platform.OS !== "web") return;
@@ -119,4 +168,11 @@ export function showReviewAboveChat(panel: unknown) {
   } catch {
     element.removeAttribute("popover");
   }
+}
+
+export function hideReviewAboveChat(panel: unknown) {
+  if (Platform.OS !== "web") return;
+  const element = panel as WebPopover | null;
+  setReviewModalInert(element, true);
+  if (element?.hidePopover && element.matches(":popover-open")) element.hidePopover();
 }

@@ -1,5 +1,5 @@
-import { useEffect, useRef, useState, useSyncExternalStore } from "react";
-import { AccessibilityInfo, Animated, Modal, Platform, View, useWindowDimensions } from "react-native";
+import { useCallback, useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore } from "react";
+import { AccessibilityInfo, Animated, Easing, Modal, Platform, View, useWindowDimensions } from "react-native";
 import { type PluginButtonIconProps, type PluginClientContext, type PluginTimelineItemProps, useComposers, useTranslation } from "@getpaseo/plugin/client";
 import { Icon } from "@getpaseo/plugin/client/ui";
 import { reviewChanges, reviewRpc, type ReviewDraft, type ReviewRow, type ReviewScope } from "../shared/bots";
@@ -8,9 +8,10 @@ import { ReviewPanel } from "./review-panel";
 import { reviewPosition, type ReviewAnchor } from "./review-position";
 import { messages } from "./strings";
 import { Button, ModalText, row, UiMetrics, type Theme } from "./ui";
-import { readComposerAnchor, showReviewAboveChat } from "./web";
+import { allowReviewReopen, hideReviewAboveChat, readComposerAnchor, setReviewModalInert, showReviewAboveChat, webMotionPreference } from "./web";
 
 type Selection = { agentId: string; id: string; changed?: boolean; draft?: ReviewDraft };
+type Preview = { active: Selection; closing: boolean };
 type Resolve = "confirm" | "discard";
 const reviewIcon = "FilePenLine";
 const rowLabels = {
@@ -19,8 +20,9 @@ const rowLabels = {
 
 export function installReviews(client: PluginClientContext) {
   let scopes: Map<string, ReviewScope> | null = null;
-  let selection: Selection | null = null;
+  let preview: Preview | null = null;
   let confirming: Selection | null = null;
+  let mountedOverlay: symbol | null = null;
   const pills = new Map<string, { workspaceId: string; remove(): void }>();
   const listeners = new Set<() => void>();
 
@@ -28,15 +30,27 @@ export function installReviews(client: PluginClientContext) {
     listeners.add(listener);
     return () => { listeners.delete(listener); };
   };
-  const getSelection = () => selection;
+  const getPreview = () => preview;
   const getScopes = () => scopes;
 
   function emit() {
     for (const listener of listeners) listener();
   }
 
+  function updatePreview(next: Selection | null) {
+    if (next) preview = { active: next, closing: false };
+    else if (preview && !preview.closing) preview = { active: preview.active, closing: true };
+  }
+
   function select(next: Selection | null) {
-    selection = next;
+    updatePreview(next);
+    emit();
+  }
+
+  function retire(expected: Preview) {
+    if (preview !== expected) return;
+    preview = null;
+    syncPills();
     emit();
   }
 
@@ -46,28 +60,43 @@ export function installReviews(client: PluginClientContext) {
 
   function addPill(scope: ReviewScope) {
     const { agentId, workspaceId, botId } = scope;
+    function openLatest() {
+      const latest = scopes?.get(agentId)?.draftIds.at(-1);
+      if (latest) open(agentId, latest);
+    }
+    function mountOverlay() {
+      const owner = Symbol();
+      mountedOverlay = owner;
+      return () => queueMicrotask(() => {
+        if (mountedOverlay !== owner) return;
+        mountedOverlay = null;
+        if (preview?.active.agentId === agentId) retire(preview);
+      });
+    }
     function ReviewIcon(props: PluginButtonIconProps) {
-      const active = useSyncExternalStore(subscribe, getSelection);
+      const current = useSyncExternalStore(subscribe, getPreview);
       const marker = useRef<View>(null);
       const [focused] = useComposers({ focused: true });
       const [owner] = useComposers({ agentId });
-      const current = active?.agentId === agentId;
       const focusedHere = focused && focused === owner;
       useEffect(() => {
-        if (current && !focusedHere && selection === active) select(null);
-      }, [active, current, focusedHere]);
+        if (current?.active.agentId === agentId && !focusedHere) retire(current);
+      }, [current, focusedHere]);
+      const active = current?.active;
+      const canAct = () => preview === current && !current?.closing;
       return <>
         <View ref={marker} collapsable={false}>
           <Icon name={reviewIcon} size={props.size} color={props.color} />
         </View>
-        {current && focusedHere && <Overlay {...{ client, marker, active, botId, props }}
-          onClose={() => { if (selection === active) select(null); }}
+        {current && active?.agentId === agentId && focusedHere && <Overlay {...{ client, marker, active, botId, props, canAct }}
+          closing={current.closing ? current : null} onMount={mountOverlay} onExited={retire} reopen={openLatest}
+          onClose={() => { if (canAct()) select(null); }}
           onConfirming={(pending) => {
             if (pending) confirming = active;
             else if (confirming === active) confirming = null;
           }}
           onResolved={(replacementId, drafts) => {
-            if (selection !== active) return;
+            if (preview?.active !== active || preview.closing) return;
             const ids = scopes?.get(agentId)?.draftIds;
             const nextId = replacementId ?? (drafts && (ids?.includes(active.id) ? drafts[0]?.id : ids?.[0]));
             select(nextId ? {
@@ -78,37 +107,40 @@ export function installReviews(client: PluginClientContext) {
     }
     const registration = client.addComposerPill({
       id: "review-draft", agentId, workspaceId,
-      button: { title: messages.message("reviewOpen"), icon: ReviewIcon, behavior: { kind: "action", onPress() {
-        const latest = scopes?.get(agentId)?.draftIds.at(-1);
-        if (latest) open(agentId, latest);
-      } } },
+      button: { title: messages.message("reviewOpen"), icon: ReviewIcon, behavior: { kind: "action", onPress: openLatest } },
     });
     pills.set(agentId, { workspaceId, remove: registration.remove });
   }
 
-  const stop = client.subscribe(reviewChanges, {}, ({ scopes: next, proposed }) => {
-    scopes = new Map(next.map((scope) => [scope.agentId, scope]));
+  function syncPills() {
     for (const [agentId, pill] of pills) {
-      if (scopes.get(agentId)?.workspaceId === pill.workspaceId) continue;
+      const scope = scopes?.get(agentId);
+      // Keep the composer anchor mounted until the last draft has left the screen.
+      if (scope?.workspaceId === pill.workspaceId || (!scope && preview?.active.agentId === agentId)) continue;
+      if (preview?.active.agentId === agentId) preview = null;
       pill.remove();
       pills.delete(agentId);
     }
-    for (const scope of next) if (!pills.has(scope.agentId)) addPill(scope);
+    for (const scope of scopes?.values() ?? []) if (!pills.has(scope.agentId)) addPill(scope);
+  }
+
+  const stop = client.subscribe(reviewChanges, {}, ({ scopes: next, proposed }) => {
+    scopes = new Map(next.map((scope) => [scope.agentId, scope]));
+    const selection = preview?.closing ? null : preview?.active;
     if (proposed && selection?.agentId === proposed.agentId && proposed.replace === selection.id) {
-      selection = { agentId: proposed.agentId, id: proposed.id, changed: proposed.conflict };
+      updatePreview({ agentId: proposed.agentId, id: proposed.id, changed: proposed.conflict });
     } else {
-      if (selection) {
-        const ids = scopes.get(selection.agentId)?.draftIds;
-        // The subscription may remove the confirmed draft before the RPC returns the next one.
-        if (!ids?.includes(selection.id) && (selection !== confirming || !ids?.length)) selection = null;
-      }
-      if (!selection && proposed) {
+      const ids = selection && scopes.get(selection.agentId)?.draftIds;
+      // The subscription may remove the confirmed draft before the RPC returns the next one.
+      if (selection && !ids?.includes(selection.id) && (selection !== confirming || !ids?.length)) updatePreview(null);
+      if ((!preview || preview.closing) && proposed) {
         const [focused] = client.composers({ focused: true });
         if (focused && focused === client.composers({ agentId: proposed.agentId })[0]) {
-          selection = { agentId: proposed.agentId, id: proposed.id };
+          updatePreview({ agentId: proposed.agentId, id: proposed.id });
         }
       }
     }
+    syncPills();
     emit();
   });
   void stop.ready.catch(() => undefined);
@@ -129,6 +161,10 @@ export function installReviews(client: PluginClientContext) {
   }
 
   return { Timeline, useScopes: () => useSyncExternalStore(subscribe, getScopes, getScopes), dispose() {
+    preview = null;
+    scopes = null;
+    confirming = null;
+    mountedOverlay = null;
     stop();
     for (const pill of pills.values()) pill.remove();
     pills.clear();
@@ -136,18 +172,110 @@ export function installReviews(client: PluginClientContext) {
   } };
 }
 
-type OverlayProps = {
-  client: PluginClientContext; marker: React.RefObject<View | null>; active: Selection; botId: string;
-  props: PluginButtonIconProps; onClose(): void; onConfirming(pending: boolean): void;
+type ReviewContentProps = {
+  client: PluginClientContext; active: Selection; botId: string;
+  canAct(): boolean; onClose(): void; onConfirming(pending: boolean): void;
   onResolved(replacementId?: string, drafts?: ReviewDraft[]): void;
 };
 
-function Overlay({ marker, props, ...content }: OverlayProps) {
+const reviewOffset = 20;
+const enterDuration = 260;
+const peakTime = Math.round(enterDuration * 0.64);
+
+function useReduceMotion() {
+  const [preference] = useState(webMotionPreference);
+  const [reduced, setReduced] = useState(() => preference?.matches ?? (Platform.OS === "web" ? false : null));
+  useEffect(() => {
+    if (preference) {
+      const update = () => setReduced(preference.matches);
+      preference.addEventListener("change", update);
+      update();
+      return () => preference.removeEventListener("change", update);
+    }
+    if (Platform.OS === "web") return;
+    let current = true;
+    const subscription = AccessibilityInfo.addEventListener("reduceMotionChanged", (enabled) => {
+      current = false;
+      setReduced(enabled);
+    });
+    void AccessibilityInfo.isReduceMotionEnabled().then(
+      (enabled) => { if (current) setReduced(enabled); },
+      () => { if (current) setReduced(false); },
+    );
+    return () => { current = false; subscription?.remove(); };
+  }, [preference]);
+  return reduced;
+}
+
+function Overlay({ marker, props, closing, onMount, onExited, reopen, ...content }: ReviewContentProps & {
+  marker: React.RefObject<View | null>; props: PluginButtonIconProps; closing: Preview | null;
+  onMount(): () => void; onExited(preview: Preview): void; reopen(): void;
+}) {
   const { theme, layout } = props;
   const { width, height } = useWindowDimensions();
   const [frame, setFrame] = useState<ReturnType<typeof reviewPosition> | null>(null);
   const busy = useRef(false);
   const firstDraft = useRef(content.active.id);
+  const reduced = useReduceMotion();
+  const [translateY] = useState(() => new Animated.Value(reviewOffset));
+  const [opacity] = useState(() => new Animated.Value(0));
+  const settled = useRef(false);
+  const panel = useRef<View | null>(null);
+  const showPanel = useCallback((node: View | null) => {
+    if (!node || panel.current === node) return;
+    panel.current = node;
+    showReviewAboveChat(node);
+  }, []);
+  const ready = frame !== null && reduced !== null;
+
+  useLayoutEffect(() => {
+    const unmount = onMount();
+    showReviewAboveChat(panel.current);
+    return () => {
+      hideReviewAboveChat(panel.current);
+      unmount();
+    };
+  }, [onMount]);
+  useLayoutEffect(() => {
+    setReviewModalInert(panel.current, Boolean(closing));
+    if (closing && (!ready || reduced)) {
+      onExited(closing);
+      return;
+    }
+    if (!ready) return;
+    if (reduced) {
+      translateY.setValue(0);
+      opacity.setValue(1);
+      settled.current = true;
+      return;
+    }
+    if (!closing && settled.current) return;
+    settled.current = false;
+    const removeReopenListener = closing ? allowReviewReopen(marker.current, reopen) : undefined;
+    const timing = (value: Animated.Value, toValue: number, duration: number, easing: (value: number) => number) =>
+      Animated.timing(value, { toValue, duration, easing, useNativeDriver: Platform.OS !== "web", isInteraction: false });
+    const enterEasing = Easing.bezier(0.17, 0.72, 0.25, 1);
+    const exitEasing = Easing.bezier(0.42, 0, 0.82, 0.55);
+    const animation = closing ? Animated.parallel([
+      timing(translateY, reviewOffset, 135, exitEasing),
+      timing(opacity, 0, 135, exitEasing),
+    ]) : Animated.parallel([
+      Animated.sequence([
+        timing(translateY, -3, peakTime, enterEasing),
+        timing(translateY, 0, enterDuration - peakTime, Easing.bezier(0.24, 0.58, 0.44, 1)),
+      ]),
+      timing(opacity, 1, enterDuration, enterEasing),
+    ]);
+    animation.start(({ finished }) => {
+      if (!finished) return;
+      if (closing) onExited(closing);
+      else settled.current = true;
+    });
+    return () => {
+      animation.stop();
+      removeReopenListener?.();
+    };
+  }, [closing, marker, onExited, opacity, ready, reduced, reopen, translateY]);
 
   useEffect(() => {
     let mounted = true;
@@ -172,11 +300,13 @@ function Overlay({ marker, props, ...content }: OverlayProps) {
     return () => { mounted = false; clearInterval(timer); };
   }, [height, marker, width]);
 
-  if (!frame) return null;
-  return <Modal visible transparent animationType="none" onRequestClose={() => { if (!busy.current) content.onClose(); }}>
+  if (!frame || !ready) return null;
+  return <Modal visible transparent animationType="none" onRequestClose={() => { if (!closing && !busy.current) content.onClose(); }}>
     <View style={{ flex: 1 }} pointerEvents="box-none">
-      <View ref={showReviewAboveChat} collapsable={false} testID="paseo-bots-review-preview" style={{
-        ...frame, position: "absolute", backgroundColor: theme.colors.surface1,
+      <Animated.View ref={showPanel} collapsable={false} testID="paseo-bots-review-preview"
+        pointerEvents={closing ? "none" : "auto"} accessibilityElementsHidden={Boolean(closing)}
+        importantForAccessibility={closing ? "no-hide-descendants" : "auto"} style={{
+        ...frame, position: "absolute", opacity, transform: [{ translateY }], backgroundColor: theme.colors.surface1,
         borderColor: theme.colors.border, borderWidth: 1, borderRadius: 12,
         ...Platform.select({
           web: { boxShadow: "0 8px 28px rgba(0, 0, 0, 0.38), 0 2px 8px rgba(0, 0, 0, 0.18)" },
@@ -184,15 +314,16 @@ function Overlay({ marker, props, ...content }: OverlayProps) {
         }),
       }}>
         <UiMetrics compact={layout.compact || layout.platform !== "web" || frame.width < 440}>
-          <ReviewContent key={content.active.id} {...content} {...{ theme, busy }} fade={firstDraft.current !== content.active.id} />
+          <ReviewContent key={content.active.id} {...content} {...{ theme, busy }}
+            fade={firstDraft.current !== content.active.id} />
         </UiMetrics>
-      </View>
+      </Animated.View>
     </View>
   </Modal>;
 }
 
-function ReviewContent({ client, active, botId, theme, busy, fade, onClose, onConfirming, onResolved }:
-  Omit<OverlayProps, "marker" | "props"> & { theme: Theme; busy: React.RefObject<boolean>; fade: boolean }) {
+function ReviewContent({ client, active, botId, theme, busy, fade, canAct, onClose, onConfirming, onResolved }:
+  ReviewContentProps & { theme: Theme; busy: React.RefObject<boolean>; fade: boolean }) {
   const { id, agentId } = active;
   const { t } = useTranslation(messages);
   const scope = { botId, agentId };
@@ -235,7 +366,7 @@ function ReviewContent({ client, active, botId, theme, busy, fade, onClose, onCo
   }, [active.draft, agentId, botId, id, client, attempt]);
 
   async function resolve(op: Resolve) {
-    if (busy.current) return;
+    if (!canAct() || busy.current) return;
     busy.current = true;
     if (op === "confirm") onConfirming(true);
     setPending(op);
@@ -256,6 +387,6 @@ function ReviewContent({ client, active, botId, theme, busy, fade, onClose, onCo
   return <Animated.View style={{ opacity, flexShrink: 1 }}>
     <ReviewPanel {...{ draft, theme, t, loading, pending, onClose }} changed={active.changed}
       error={error ? t(error) : ""} onResolve={(op) => void resolve(op)}
-      onRetry={() => setAttempt((count) => count + 1)} />
+      onRetry={() => { if (canAct()) setAttempt((count) => count + 1); }} />
   </Animated.View>;
 }

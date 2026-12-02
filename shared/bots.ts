@@ -311,7 +311,8 @@ export const reviewRpc = defineRpc({
   name: "assistant-reviews",
   input: z.object({ botId, agentId: id }).and(z.discriminatedUnion("op", [
     z.object({ op: z.literal("list") }),
-    z.object({ op: z.literal("confirm"), id, selectedTasks: z.array(z.number().int().nonnegative()).max(100).optional() }),
+    z.object({ op: z.literal("confirm"), id, selectedTasks: z.array(z.number().int().nonnegative()).max(100).optional(),
+      profile: profileResult.optional() }),
     z.object({ op: z.literal("retry"), id, taskIndex: z.number().int().nonnegative() }),
     z.object({ op: z.literal("discard"), id }),
   ])),

@@ -15,13 +15,13 @@ export function agentConfigSummary(config: BotAgentConfig | null | undefined, ho
   return config ? [providerLabel(config.provider), config.model, config.thinkingOptionId, config.modeId].filter(Boolean).join(" · ") : hostDefault;
 }
 
-export function BotAgentSettings({ theme, data, id, hostId, config, onChange }: {
+export function BotAgentSettings({ theme, data, id, hostId, config, onChange, pending = data.pending }: {
   theme: Theme; data: AssistantData; id?: string; hostId?: string; config?: BotAgentConfig | null;
-  onChange(value: BotAgentConfig | null): void;
+  onChange(value: BotAgentConfig | null): void; pending?: boolean;
 }) {
   const [expanded, setExpanded] = useState(false);
   const [open, setOpen] = useState<string>();
-  const { t, pending } = data;
+  const { t } = data;
   const { target } = useUiMetrics();
   const providers = useAgentProviders(data, expanded, hostId, id);
   const available = providers.data ?? [];

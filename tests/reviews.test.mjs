@@ -118,7 +118,7 @@ test("one creation review saves private Skills and retries only the selected fai
     })),
     async createTask(bot, task) {
       attempts.push([bot.id, task.name]);
-      assert.equal((await store.get(bot.id)).name, "Research desk");
+      assert.equal((await store.get(bot.id)).name, "Edited desk");
       assert.equal((await skillModule.createSkills(store.workspace(bot.id)).readEnabled("brief")).body, "Cite evidence.");
       if (task.name === "Weekly" && attempts.length === 2) throw new Error("TASK_OPERATION_FAILED");
       await store.setSchedule(bot.id, task.name, true);
@@ -128,7 +128,10 @@ test("one creation review saves private Skills and retries only the selected fai
   assert.deepEqual(draft.skills.map(({ id }) => id), ["brief"]);
   assert.equal(draft.tasks.length, 3);
   assert.equal((await store.list()).length, 1);
-  const { pending } = await reviews.resolve("primary", "agent-one", draft.id, "confirm", [0, 1]);
+  const edited = { ...draft.after, name: "Edited desk", delegationNote: "Provide the sources for a brief." };
+  const { pending } = await reviews.resolve("primary", "agent-one", draft.id, "confirm", [0, 1], edited);
+  assert.deepEqual(pending.after, edited);
+  await assert.rejects(reviews.resolve("primary", "agent-one", draft.id, "confirm", [0, 1], edited), /REVIEW_NOT_FOUND/);
   assert.deepEqual(pending.tasks.map(({ state }) => state), ["created", "failed", "unselected"]);
   const [, bot] = await store.list();
   assert.deepEqual(bot.scheduleIds, ["Daily"]);

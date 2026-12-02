@@ -216,10 +216,10 @@ function CreationTask({ task, theme, t, created, selected, busy, retrying, onSel
 }
 
 export function ReviewPanel({ draft, theme, t, error, changed, loading, pending, onClose, onResolve, onRetry,
-  selectedTasks, retryingTask, onTaskSelection, onRetryTask }: {
+  selectedTasks, retryingTask, onTaskSelection, onRetryTask, profileFields }: {
   draft?: ReviewDraft; theme: Theme; t: TextFor; error: string; changed?: boolean; loading: boolean;
   pending: "confirm" | "discard" | "retry" | null;
-  selectedTasks: number[]; retryingTask?: number;
+  selectedTasks: number[]; retryingTask?: number; profileFields?: ReactNode;
   onTaskSelection(index: number, selected: boolean): void; onRetryTask(index: number): void;
   onClose(): void; onResolve(op: "confirm" | "discard"): void; onRetry(): void;
 }) {
@@ -236,16 +236,7 @@ export function ReviewPanel({ draft, theme, t, error, changed, loading, pending,
       contentContainerStyle={{ paddingHorizontal: inset, paddingVertical: 16, gap: 24 }}>
       {loading && <ModalLoading theme={theme} label={t("loading")} />}
       {draft?.kind === "bot.create" && <>
-        <ProfileIdentity theme={theme} profile={draft.after} showColor />
-        {draft.after.role && <Field theme={theme} label={t("instructions")}>
-          <ModalText theme={theme}>{draft.after.role}</ModalText>
-        </Field>}
-        {draft.after.delegationNote && <Field theme={theme} label={t("delegationNote")}>
-          <ModalText theme={theme}>{draft.after.delegationNote}</ModalText>
-        </Field>}
-        {draft.after.agentConfig && <Field theme={theme} label={t("botAdvanced")}>
-          <ProfileAgentConfig {...{ theme, t }} config={draft.after.agentConfig} />
-        </Field>}
+        {created ? <ProfileIdentity theme={theme} profile={draft.after} showColor /> : profileFields}
         {!!draft.skills?.length && <Field theme={theme} label={t("skills")}>
           {draft.skills.map((skill) => <CreationSkill key={skill.id} {...{ skill, theme, t }} />)}
         </Field>}

@@ -1,9 +1,11 @@
 import { useCallback, useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore } from "react";
 import { AccessibilityInfo, Animated, Easing, Modal, Platform, View, useWindowDimensions } from "react-native";
 import { type PluginButtonIconProps, type PluginClientContext, type PluginTimelineItemProps, useComposers, useTranslation } from "@getpaseo/plugin/client";
+import { QueryClientProvider, type QueryClient } from "@tanstack/react-query";
 import { Icon } from "@getpaseo/plugin/client/ui";
-import { reviewChanges, reviewRpc, type ReviewDraft, type ReviewRow, type ReviewScope } from "../shared/bots";
-import { assistantErrorKey } from "./data";
+import { reviewChanges, reviewRpc, type Profile, type ReviewDraft, type ReviewRow, type ReviewScope } from "../shared/bots";
+import { BotProfileFields } from "./bot-profile-fields";
+import { assistantErrorKey, useAssistantData } from "./data";
 import { ReviewPanel } from "./review-panel";
 import { reviewPosition, type ReviewAnchor } from "./review-position";
 import { messages } from "./strings";
@@ -18,7 +20,7 @@ const rowLabels = {
   pending: "reviewPending", confirmed: "reviewConfirmed", queued: "reviewQueued", discarded: "reviewDiscarded", replaced: "reviewReplaced",
 } as const;
 
-export function installReviews(client: PluginClientContext) {
+export function installReviews(client: PluginClientContext, cache: QueryClient) {
   let scopes: Map<string, ReviewScope> | null = null;
   let preview: Preview | null = null;
   let confirming: Selection | null = null;
@@ -88,7 +90,7 @@ export function installReviews(client: PluginClientContext) {
         <View ref={marker} collapsable={false}>
           <Icon name={reviewIcon} size={props.size} color={props.color} />
         </View>
-        {current && active?.agentId === agentId && focusedHere && <Overlay {...{ client, marker, active, botId, props, canAct }}
+        {current && active?.agentId === agentId && focusedHere && <QueryClientProvider client={cache}><Overlay {...{ client, marker, active, botId, props, canAct }}
           closing={current.closing ? current : null} onMount={mountOverlay} onExited={retire} reopen={openLatest}
           onClose={() => { if (canAct()) select(null); }}
           onConfirming={(pending) => {
@@ -102,7 +104,7 @@ export function installReviews(client: PluginClientContext) {
             select(nextId ? {
               agentId, id: nextId, changed: Boolean(replacementId), draft: drafts?.find(({ id }) => id === nextId),
             } : null);
-          }} />}
+          }} /></QueryClientProvider>}
       </>;
     }
     const registration = client.addComposerPill({
@@ -315,22 +317,25 @@ function Overlay({ marker, props, closing, onMount, onExited, reopen, ...content
       }}>
         <UiMetrics compact={layout.compact || layout.platform !== "web" || frame.width < 440}>
           <ReviewContent key={content.active.id} {...content} {...{ theme, busy }}
-            fade={firstDraft.current !== content.active.id} />
+            host={props.host} fade={firstDraft.current !== content.active.id} />
         </UiMetrics>
       </Animated.View>
     </View>
   </Modal>;
 }
 
-function ReviewContent({ client, active, botId, theme, busy, fade, canAct, onClose, onConfirming, onResolved }:
-  ReviewContentProps & { theme: Theme; busy: React.RefObject<boolean>; fade: boolean }) {
+function ReviewContent({ client, active, botId, theme, busy, host, fade, canAct, onClose, onConfirming, onResolved }:
+  ReviewContentProps & { theme: Theme; busy: React.RefObject<boolean>; host: PluginButtonIconProps["host"]; fade: boolean }) {
   const { id, agentId } = active;
-  const { t } = useTranslation(messages);
+  const data = useAssistantData();
+  const { t } = data;
   const scope = { botId, agentId };
   const [draft, setDraft] = useState(active.draft);
+  const [edited, setEdited] = useState<Profile>();
+  const profile = draft?.kind === "bot.create" && !draft.created ? edited ?? draft.after : undefined;
   const [loading, setLoading] = useState(!active.draft);
   const [attempt, setAttempt] = useState(0);
-  const [error, setError] = useState<"" | "reviewExpired" | ReturnType<typeof assistantErrorKey>>("");
+  const [error, setError] = useState<"" | "incomplete" | "reviewExpired" | ReturnType<typeof assistantErrorKey>>("");
   const [pending, setPending] = useState<Resolve | null>(null);
   const [selectedTasks, setSelectedTasks] = useState<number[]>([]);
   const [retryingTask, setRetryingTask] = useState<number>();
@@ -369,6 +374,7 @@ function ReviewContent({ client, active, botId, theme, busy, fade, canAct, onClo
 
   async function resolve(op: Resolve, taskIndex?: number) {
     if (!canAct() || busy.current) return;
+    if (op === "confirm" && profile && !profile.name.trim()) return setError("incomplete");
     busy.current = true;
     if (op !== "discard") onConfirming(true);
     setPending(op);
@@ -376,7 +382,7 @@ function ReviewContent({ client, active, botId, theme, busy, fade, canAct, onClo
     setError("");
     try {
       const result = await client.rpc(reviewRpc, op === "retry" ? { ...scope, op, id, taskIndex: taskIndex! }
-        : op === "confirm" ? { ...scope, op, id, selectedTasks } : { ...scope, op, id });
+        : op === "confirm" ? { ...scope, op, id, selectedTasks, profile } : { ...scope, op, id });
       if (result.error) setError(result.error === "REVIEW_NOT_FOUND" ? "reviewExpired" : assistantErrorKey(result.error));
       else {
         const updated = result.drafts.find((item) => item.id === id);
@@ -401,6 +407,9 @@ function ReviewContent({ client, active, botId, theme, busy, fade, canAct, onClo
 
   return <Animated.View style={{ opacity, flexShrink: 1 }}>
     <ReviewPanel {...{ draft, theme, t, loading, pending, onClose, selectedTasks, retryingTask }} changed={active.changed}
+      profileFields={profile && <BotProfileFields {...{ theme, data, profile }} hostId={host.id}
+        hostField={<ModalText theme={theme}>{host.label || host.id}</ModalText>}
+        pending={pending !== null} onChange={(fields) => setEdited((current) => ({ ...(current ?? profile), ...fields }))} />}
       error={error ? t(error) : ""} onResolve={(op) => void resolve(op)}
       onTaskSelection={(index, selected) => setSelectedTasks((current) =>
         selected ? [...new Set([...current, index])] : current.filter((item) => item !== index))}

@@ -59,7 +59,7 @@ export function createReviews(store: ReturnType<typeof createStore>, root: strin
         const after = newProfile(input.profile);
         const ref = input.importRef;
         if (ref && (!imports || input.profile.role === undefined)) throw new Error("BOT_IMPORT_INVALID_PACKAGE");
-        creation = await prepareBotCreation(store, after, input,
+        creation = await prepareBotCreation(store, input,
           ref ? () => imports!.get({ botId, agentId }, ref) : undefined,
           async () => { if (ref) await imports?.release(ref); });
         draft = { id, kind: input.kind, after, ...creation.draft };
@@ -129,22 +129,24 @@ export function createReviews(store: ReturnType<typeof createStore>, root: strin
         replaced.importRef !== input.importRef) await imports?.release(replaced.importRef);
       return draft;
     }),
-    resolve: (botId: string, agentId: string, id: string, op: ReviewOperation, selected: number[] = []) => serialize(async (): Promise<ReviewResolution> => {
+    resolve: (botId: string, agentId: string, id: string, op: ReviewOperation, selected: number[] = [], profile?: Profile) => serialize(async (): Promise<ReviewResolution> => {
       const entry = get(botId, agentId, id);
       const { input, draft, managed, creation } = entry;
+      if (profile && (op !== "confirm" || draft.kind !== "bot.create" || draft.created)) throw new Error("REVIEW_NOT_FOUND");
       if (op === "retry" && !creation) throw new Error("REVIEW_NOT_FOUND");
       if (creation && draft.kind === "bot.create" && input.kind === "bot.create") {
         if (op === "discard") {
           if (input.importRef) await imports?.release(input.importRef);
         } else {
-          const result = await creation.apply(op, selected);
+          const after = profile ?? draft.after;
+          const result = await creation.apply(op, selected, after);
+          entry.draft = { ...draft, after, created: true, tasks: result.tasks };
           if (result.pending) {
-            entry.draft = { ...draft, created: true, tasks: result.tasks };
             return { draft: entry.draft, pending: entry.draft };
           }
         }
         pending.delete(id);
-        return { draft };
+        return { draft: entry.draft };
       }
       if (selected.length) throw new Error("REVIEW_NOT_FOUND");
       if (op === "confirm") {

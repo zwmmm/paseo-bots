@@ -50,7 +50,7 @@ function taskError(error: unknown) {
   ].includes(error.message) ? error.message : "TASK_OPERATION_FAILED";
 }
 
-export async function prepareBotCreation(store: ReturnType<typeof createStore>, profile: Profile, input: BotCreation,
+export async function prepareBotCreation(store: ReturnType<typeof createStore>, input: BotCreation,
   readPackage: (() => Package) | undefined, release: () => Promise<void>,
 ) {
   const pkg = readPackage?.();
@@ -94,7 +94,7 @@ export async function prepareBotCreation(store: ReturnType<typeof createStore>, 
 
   return {
     draft,
-    async apply(op: "confirm" | "retry", indexes: number[]) {
+    async apply(op: "confirm" | "retry", indexes: number[], profile: Profile) {
       const retry = op === "retry";
       if (retry !== Boolean(created) || (retry && indexes.length !== 1) || new Set(indexes).size !== indexes.length ||
         indexes.some((index) => tasks[index]?.state !== (retry ? "failed" : "unselected"))) throw new Error("REVIEW_NOT_FOUND");

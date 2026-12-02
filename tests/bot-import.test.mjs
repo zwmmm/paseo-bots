@@ -347,9 +347,18 @@ test("OpenBot staging exposes real Routines and restricts replacement, cancellat
       agent: { provider: "codex", modeId: "default" } }],
     async createTask(bot, change) { taskCalls.push([bot.id, change]); },
   });
-  await reviews.resolve(source.id, scope.agentId, replacement.id, "confirm", [0]);
+  const edited = {
+    name: "Evidence Desk", role: "Summarize the supplied sources.", portrait: "bun", color: "#80B9E8",
+    delegationNote: "Send source links for a cited brief.", agentConfig: { provider: "codex", model: "fixture-model" },
+  };
+  const confirmation = { ...scope, botId: source.id, op: "confirm", id: replacement.id, selectedTasks: [0], profile: edited };
+  assert.deepEqual(reviewRpc.input.parse(confirmation).profile, edited);
+  assert.equal(reviewRpc.input.safeParse({ ...confirmation, profile: { ...edited, name: " " } }).success, false);
+  await assert.rejects(reviews.resolve(source.id, scope.agentId, draft.id, "confirm", [0], edited), /REVIEW_NOT_FOUND/);
+  const { draft: saved } = await reviews.resolve(source.id, scope.agentId, replacement.id, "confirm", [0], edited);
+  assert.deepEqual(saved.after, edited);
   const [, target] = await store.list();
-  assert.equal(target.role, "Use Paseo tools.");
+  for (const key of Object.keys(edited)) assert.deepEqual(target[key], edited[key]);
   assert.deepEqual(taskCalls.map(([id, change]) => [id, change.prompt]), [[target.id, "Read your evidence Skill."]]);
   const dir = join(store.workspace(target.id), ".agents", "skills", "evidence-brief");
   assert.equal(await readFile(join(dir, "SKILL.md"), "utf8"),

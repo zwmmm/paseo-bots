@@ -21,7 +21,7 @@ function OpenChat({ navigation, params }: PluginScreenProps) {
 
 export default function contribute(client: PluginClientContext) {
   const { cache, disconnect } = connectAssistantHost(client);
-  const reviews = installReviews(client);
+  const reviews = installReviews(client, cache);
   function Sidebar(props: PluginSidebarItemProps) {
     const compact = props.layout.compact || props.layout.platform !== "web";
     const reviewScopes = reviews.useScopes() ?? undefined;

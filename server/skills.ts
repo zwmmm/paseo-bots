@@ -74,8 +74,12 @@ async function withSource<T>(source: string, protectedRoot: string | undefined, 
     const checkout = root ? join(root, "repo") : undefined;
     let revision: string | undefined;
     if (link && checkout) {
-      const env = { PATH: process.env.PATH, GIT_CONFIG_GLOBAL: "/dev/null", GIT_CONFIG_NOSYSTEM: "1",
+      const env: NodeJS.ProcessEnv = { PATH: process.env.PATH, GIT_CONFIG_GLOBAL: "/dev/null", GIT_CONFIG_NOSYSTEM: "1",
         GIT_TERMINAL_PROMPT: "0" };
+      for (const key of ["http_proxy", "https_proxy", "all_proxy", "no_proxy", "HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY", "NO_PROXY"]) {
+        const value = process.env[key];
+        if (value !== undefined) env[key] = value;
+      }
       await exec("git", ["-c", "http.followRedirects=false", "-c", "credential.helper=",
         "init", "--quiet", checkout], { env, timeout: 15_000 });
       await exec("git", ["-c", "http.followRedirects=false", "-c", "credential.helper=",

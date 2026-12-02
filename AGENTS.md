@@ -20,6 +20,15 @@
 - 各类弹窗复用 `client/ui.tsx` 的表单、按钮和底部操作区。底部操作区用 8 px 上内边距留白，取消和主操作靠右，适用时把删除入口放左侧。新建、编辑、导入和删除确认共用无分隔线的操作区。
 - 空态只显示当前状态与可用操作，操作只出现一次。加载使用紧凑区域中的单个进度指示器，失败时提供就地提示和可用的重试入口。
 
-## UI 验证
+## 测试与截图
 
-涉及界面改动时，在运行中的 Paseo 检查受影响的实际流程。侧栏验证悬停、移开、切换 Bot 和离开聊天后的状态。弹窗验证标签间距、空态、加载和底部操作区。样式改动覆盖受影响的深浅主题、字号和窄屏布局，文案改动检查中英文。截图使用实际运行的完整窗口。报告实际验证的平台与流程。
+- 每次测试插件都启动独立的 Paseo Web 服务。使用新的临时 `PASEO_HOME`、空闲的回环端口和独立的浏览器会话，关闭 relay，只在临时目录启用插件。开发测试安装当前工作树，发布测试安装候选提交或标签。确认浏览器连到该端口，且 `paseo plugin ls` 显示插件 `running` 后再测试。所有 CLI、RPC 和冒烟测试也指向该实例。测试结束后停止该实例。
+- 使用 `paseo daemon config set --home "$test_home" pluginsEnabled true` 启用测试实例的插件。以 `PASEO_LISTEN=127.0.0.1:<port> PASEO_RELAY_ENABLED=false PASEO_WEB_UI_ENABLED=true paseo daemon run --home "$test_home"` 启动服务。若 CLI 未自带 Web 静态文件，设置 `PASEO_WEB_UI_DIST_DIR` 指向同版本 Paseo 的 Web 构建目录。为 `tests/paseo-smoke.mjs` 设置同一个 `PASEO_HOME`。
+- 涉及界面改动时，在独立 Web 实例走一遍受影响的流程。侧栏验证悬停、移开、切换 Bot 和离开聊天后的状态。弹窗验证标签间距、空态、加载和底部操作区。样式改动覆盖受影响的深浅主题、字号和窄屏布局，文案改动检查中英文。报告实际验证的平台和流程。
+- 测试留证和产品宣发都从独立 Web 实例截取完整页面。使用演示数据，检查截图中没有私人会话、主机信息或凭据。
+
+## 版本发布
+
+1. 确定发版后，在独立发布分支同步更新 `package.json` 和 `package-lock.json` 的版本。完成类型检查、自动测试和独立 Web 验证，向 `zwmmm/paseo-bots-plugin` 的 `main` 提 GitHub PR。所有新版本都通过 PR 合入 `main`。
+2. PR 合并后，在合入 `main` 的发布提交打 `v<版本>` 标签并创建 GitHub Release。核对远端标签、发布记录和提交一致。
+3. 向 `getpaseo/plugins` 为 `zwmmm/personal-assistants` 提市场更新 PR。该插件已有待审的更新 PR 时，更新该 PR 到最新标签与提交。核对市场 CI 后报告审核状态，等市场记录合并并指向该提交后再报告上架。

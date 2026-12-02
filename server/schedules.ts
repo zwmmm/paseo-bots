@@ -5,7 +5,7 @@ import { join } from "node:path";
 import { isDeepStrictEqual, promisify } from "node:util";
 import { createHostClient } from "@getpaseo/client/node";
 import { validateCronExpression } from "@getpaseo/protocol/schedule/cron-expression";
-import type { Task, TaskAgent, TaskChange, TaskChangeReview } from "../shared/bots";
+import type { Task, TaskAgent, TaskChange, TaskChangeReview, TaskPermissions } from "../shared/bots";
 
 type Client = ReturnType<typeof createHostClient>;
 type Schedule = NonNullable<Awaited<ReturnType<Client["scheduleInspect"]>>["schedule"]>;
@@ -13,6 +13,15 @@ type ScheduleSummary = Awaited<ReturnType<Client["scheduleList"]>>["schedules"][
 type Daemon = Pick<Client, "scheduleList" | "scheduleInspect" | "scheduleCreate" | "scheduleUpdate" |
   "schedulePause" | "scheduleResume" | "scheduleRunOnce" | "scheduleDelete" | "listProviderModes">;
 const exec = promisify(execFile);
+
+export class TaskRunFailedError extends Error {
+  readonly run: Schedule["runs"][number];
+
+  constructor(run: Schedule["runs"][number]) {
+    super("TASK_OPERATION_FAILED");
+    this.run = run;
+  }
+}
 
 async function localEndpoint(home: string) {
   const args = ["daemon", "status", "--home", home, "--json"];
@@ -94,12 +103,21 @@ async function listOwned(client: Daemon, owner: TaskOwner) {
   return schedules.filter((schedule) => belongsTo(schedule, owner));
 }
 
-export async function completedScheduleRuns(client: Daemon & Pick<Client, "scheduleLogs">, owner: TaskOwner) {
+export async function updateTaskPermissions(client: Daemon, owner: TaskOwner, { id, provider, modeId }: TaskPermissions) {
+  const schedule = await ownedTask(client, owner, id);
+  if (schedule.status === "completed" || schedule.target.type !== "new-agent" || schedule.target.config.provider !== provider) {
+    throw new Error("TASK_AGENT_UNAVAILABLE");
+  }
+  await plannedAgent(client, owner, { provider, modeId }, schedule);
+  checked(await client.scheduleUpdate({ id, newAgentConfig: { modeId } }));
+}
+
+export async function finishedScheduleRuns(client: Daemon & Pick<Client, "scheduleLogs">, owner: TaskOwner) {
   const schedules = (await listOwned(client, owner)).filter(({ target }) => target.type === "new-agent");
   const groups = await Promise.all(schedules.map(async ({ id, name }) => {
     const { runs } = checked(await client.scheduleLogs({ id }));
-    return runs.flatMap((run) => run.status === "succeeded" && run.agentId
-      ? [{ id: run.id, agentId: run.agentId, at: run.endedAt ?? run.startedAt, name: name ?? null, output: run.output }] : []);
+    return runs.filter(({ status }) => status === "failed" || status === "succeeded")
+      .map((run) => ({ ...run, scheduleId: id, name: name ?? null }));
   }));
   return groups.flat();
 }
@@ -244,7 +262,7 @@ export async function applyTaskChange(client: Daemon, owner: TaskOwner, input: T
     case "run": {
       const result = checked(await client.scheduleRunOnce({ id }));
       const latest = result.schedule?.runs.at(-1);
-      if (latest?.status === "failed") throw new Error("TASK_OPERATION_FAILED", { cause: latest.error });
+      if (latest?.status === "failed") throw new TaskRunFailedError(latest);
       break;
     }
     case "delete":

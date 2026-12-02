@@ -22,12 +22,12 @@ export function useUiMetrics() {
   return useContext(uiMetrics) ?? { ...getUiTypography(), target: 44, inset: 16 };
 }
 
-export function ModalText({ theme, children, muted, strong, size = "body", numberOfLines }: {
-  theme: Theme; children: ReactNode; muted?: boolean; strong?: boolean; size?: "body" | "caption" | "title"; numberOfLines?: number;
+export function ModalText({ theme, children, muted, strong, size = "body", numberOfLines, color }: {
+  theme: Theme; children: ReactNode; muted?: boolean; strong?: boolean; size?: "body" | "caption" | "title"; numberOfLines?: number; color?: string;
 }) {
   const { fontFamily, fontSize } = useUiMetrics();
   const sizePoints = size === "title" ? fontSize + 4 : size === "caption" ? Math.max(10, fontSize - 2) : fontSize;
-  return <Text numberOfLines={numberOfLines} style={{ color: muted ? theme.colors.foregroundMuted : theme.colors.foreground,
+  return <Text numberOfLines={numberOfLines} style={{ color: color ?? (muted ? theme.colors.foregroundMuted : theme.colors.foreground),
     fontFamily, fontSize: sizePoints, lineHeight: Math.ceil(sizePoints * 1.5), fontWeight: strong ? "600" : "400" }}>{children}</Text>;
 }
 

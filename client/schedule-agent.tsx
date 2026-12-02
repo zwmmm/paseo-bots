@@ -2,10 +2,44 @@ import { useState } from "react";
 import { SettingsCard, SettingsSelect } from "@getpaseo/plugin/client/ui";
 import { View } from "react-native";
 import { agentChoices, modelThinking, providerLabel, useAgentOptions, useAgentProviders } from "./agent-options";
-import type { TaskAgent } from "../shared/bots";
+import type { Task, TaskAgent } from "../shared/bots";
 import { isUnattendedMode } from "../shared/task-permissions";
 import type { AssistantData } from "./data";
-import { Button, Muted, type Theme } from "./ui";
+import { ActionBar, Button, ModalText, Muted, Status, type Theme } from "./ui";
+
+export function SchedulePermissionSettings({ task, agent, id, hostId, data, theme, onClose }: {
+  task: Task; agent: TaskAgent; id: string; hostId: string; data: AssistantData; theme: Theme; onClose(): void;
+}) {
+  const { t, pending, error, setError, change } = data;
+  const [modeId, setModeId] = useState(agent.modeId ?? "");
+  const options = useAgentOptions(data, true, { provider: agent.provider }, hostId, id);
+  const modes = options.data?.modes ?? [];
+  const selected = modes.find(({ id }) => id === modeId);
+  const choices = agentChoices(modes);
+  if (!selected) choices.unshift({ value: modeId, label: modeId || t("agentDefault") });
+
+  return <View style={{ gap: 12 }}>
+    <ModalText theme={theme} strong>{task.name || t("scheduleResult")}</ModalText>
+    <SettingsCard>
+      <SettingsSelect label={t("schedulePermissions")} value={modeId} options={choices}
+        hint={selected?.description} disabled={pending || !modes.length}
+        onValueChange={(value) => { setError(""); setModeId(value); }} />
+    </SettingsCard>
+    {options.isPending && <Muted theme={theme}>{t("loading")}</Muted>}
+    {options.isError && <View style={{ alignItems: "flex-start", gap: 8 }}>
+      <Muted theme={theme}>{t("scheduleAgentUnavailable")}</Muted>
+      <Button theme={theme} label={t("retry")} onPress={() => void options.refetch()} />
+    </View>}
+    <Muted theme={theme}>{t("schedulePermissionsFuture")}</Muted>
+    <Status theme={theme} text={error} />
+    <ActionBar>
+      <Button theme={theme} outline label={t("cancel")} onPress={onClose} disabled={pending} />
+      <Button theme={theme} primary label={t("save")} busy={pending} disabled={!selected || modeId === agent.modeId}
+        onPress={() => void change({ op: "tasks", id, hostId,
+          change: { action: "permissions", id: task.id, provider: agent.provider, modeId } }).then((result) => { if (result) onClose(); })} />
+    </ActionBar>
+  </View>;
+}
 
 export function useScheduleAgent(initial: TaskAgent | undefined, defaults: TaskAgent | undefined, enabled: boolean,
   data: AssistantData, theme: Theme, id: string, hostId?: string) {

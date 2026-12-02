@@ -49,6 +49,7 @@ test("only the Bot's bound or pending Agent receives its prompt and tools", asyn
     return { agentId, cwd, metadata: tags, purpose: "interactive", labels: {}, tools: [], ...overrides };
   }
   let opened;
+  const reportEntries = [];
   const createdWorkspaces = [];
   const workspace = { id: "wks-1", agents: { async create({ agentId, metadata }) {
     const extra = request("extra", metadata, { background: true });
@@ -81,7 +82,10 @@ test("only the Bot's bound or pending Agent receives its prompt and tools", asyn
       ref: (id) => ({
         setMetadata: async (patch) => { metadataUpdates.push({ id, patch }); },
         refresh: async () => ({ agent: { id, cwd, workspaceId: workspace.id, background: false, parentAgentId: null, metadata } }),
-        timeline: { append: async () => ({}) },
+        timeline: {
+          append: async (item) => { reportEntries.push({ item }); },
+          refetch: async () => ({ entries: reportEntries, hasOlder: false }),
+        },
       }),
     },
   };
@@ -204,6 +208,31 @@ test("only the Bot's bound or pending Agent receives its prompt and tools", asyn
     assert.equal(afterTurn.unread.agentId, "new-tab-agent");
     await rpc({ op: "viewed", id: "primary", agentId: "new-tab-agent", resultId: afterTurn.unread.id }, { paseo });
     assert.equal((await rpc({ op: "list" }, { paseo })).bots[0].unread, undefined);
+  });
+
+  await t.test("scheduled permission requests keep their details and win over the turn's terminal event", async () => {
+    const agent = { id: "scheduled-agent", cwd, title: "Weekly", background: true, metadata: {
+      "personal-assistants.schedule-run": { botId: "primary", runId: "weekly-run", scheduleId: "weekly" },
+    } };
+    await turnBefore({ agent, turnId: "weekly-turn" });
+    const request = { id: "test", name: "send", title: "Send a report", description: "Send the report to the release channel" };
+    await Promise.all([
+      permissionBefore({ agent, request }, { paseo }),
+      turnAfter({ agent, turnId: "weekly-turn", outcome: { kind: "failed", error: { message: "canceled" } } }, { paseo }),
+    ]);
+    await closeAfter({ agent });
+    await permissionBefore({ agent, request }, { paseo });
+    const reports = reportEntries.map(({ item }) => item).filter(({ id }) => id === "schedule:weekly-run");
+    assert.equal(reports.length, 1);
+    const { data } = reports[0];
+    assert.equal(data.state, "permission");
+    assert.equal(data.permissionStopped, true);
+    assert.equal(data.text, "Send the report to the release channel");
+    assert.equal(data.scheduleId, "weekly");
+    assert.equal(data.botId, "primary");
+    assert.ok(Number.isFinite(Date.parse(data.startedAt)));
+    assert.equal((await rpc({ op: "list" }, { paseo })).bots[0].unread.permission, true);
+    await closeAfter({ agent });
   });
 
   await t.test("closing a session clears both kinds of running indicators", async () => {

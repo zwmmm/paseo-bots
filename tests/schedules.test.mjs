@@ -47,6 +47,26 @@ test("lists owned schedules from one summary request", async () => {
   }]);
 });
 
+test("changing a schedule's permissions updates only its mode and checks the owner and provider", async () => {
+  const { updateTaskPermissions } = await import("../server/schedules.ts");
+  const owner = { agentIds: [], directory: "/bots", scheduleIds: ["weekly"] };
+  const schedule = { id: "weekly", status: "paused", target: { type: "new-agent", config: {
+    cwd: "/bots", provider: "codex", modeId: "auto",
+  } } };
+  const patches = [];
+  const daemon = {
+    scheduleInspect: async ({ id }) => ({ schedule: { ...schedule, id } }),
+    listProviderModes: async () => ({ modes: [{ id: "auto" }, { id: "full-access" }] }),
+    scheduleUpdate: async (patch) => { patches.push(patch); return { schedule }; },
+  };
+  const change = { action: "permissions", id: "weekly", provider: "codex", modeId: "full-access" };
+  await assert.rejects(updateTaskPermissions(daemon, owner, { ...change, id: "another" }), /TASK_NOT_FOUND/);
+  await assert.rejects(updateTaskPermissions(daemon, owner, { ...change, provider: "claude" }), /TASK_AGENT_UNAVAILABLE/);
+  await assert.rejects(updateTaskPermissions(daemon, owner, { ...change, modeId: "missing" }), /TASK_MODE_REQUIRED/);
+  await updateTaskPermissions(daemon, owner, change);
+  assert.deepEqual(patches, [{ id: "weekly", newAgentConfig: { modeId: "full-access" } }]);
+});
+
 test("creates a native independent runner with the selected permissions", async (t) => {
   const { mkdtemp, rm } = await import("node:fs/promises");
   const { tmpdir } = await import("node:os");

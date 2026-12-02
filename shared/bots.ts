@@ -73,7 +73,7 @@ const memory = z.object({
   history: z.array(memoryHistoryItem),
 });
 const bot = profileResult.extend({ memoryEnabled: z.boolean().default(true), id: botId, primary: z.boolean(), agentId: id.nullable(),
-  unread: z.object({ id, failed: z.boolean(), agentId: id.optional() }).optional(),
+  unread: z.object({ id, failed: z.boolean(), permission: z.literal(true).optional(), agentId: id.optional() }).optional(),
   running: z.boolean().optional(),
   waiting: z.boolean().optional(),
   hostId: id.optional(),
@@ -90,6 +90,9 @@ const skill = z.object({
 });
 export const scheduledResult = z.object({
   name: z.string().nullable(), text: z.string(), state: z.enum(["completed", "failed", "permission"]),
+  startedAt: z.iso.datetime({ offset: true }).optional(),
+  permissionStopped: z.literal(true).optional(),
+  runAgentId: id.optional(), botId: botId.optional(), scheduleId: id.optional(),
 });
 export const SCHEDULE_RESULT_KIND = "bot-schedule-result";
 const task = z.object({
@@ -201,6 +204,8 @@ export const taskAction = z.discriminatedUnion("action", [
   z.object({ action: z.literal("run"), id }),
   z.object({ action: z.literal("delete"), id }),
 ]);
+const taskPermissions = z.object({ action: z.literal("permissions"), id, provider: id, modeId: id });
+export type TaskPermissions = z.infer<typeof taskPermissions>;
 const labeledOption = z.object({ id: z.string(), label: z.string(), description: z.string().optional() });
 const controlBase = z.object({ key: z.string(), label: z.string(), description: z.string().optional() });
 const agentOptions = z.object({
@@ -229,7 +234,7 @@ export const assistantRpc = defineRpc({
     z.object({ op: z.literal("viewed"), id: botId, agentId: id, resultId: id, hostId: id.optional() }),
     z.object({ op: z.literal("memory"), id: botId, change: memoryAction, hostId: id.optional() }),
     z.object({ op: z.literal("skills"), id: botId, change: skillAction, hostId: id.optional() }),
-    z.object({ op: z.literal("tasks"), id: botId, change: taskAction, hostId: id.optional() }),
+    z.object({ op: z.literal("tasks"), id: botId, change: z.discriminatedUnion("action", [...taskAction.options, taskPermissions]), hostId: id.optional() }),
   ]),
   output: z.object({
     agentOptions: agentOptions.optional(), bots: z.array(bot).optional(), bot: bot.optional(), agent: agentRef.optional(), memories: z.array(memory).optional(),

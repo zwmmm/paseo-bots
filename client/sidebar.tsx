@@ -106,10 +106,11 @@ function BotPortrait({ bot, hostId, theme, t, backdrop, pendingReview }: {
   const running = !bot.offline && (bot.running || state?.status === "running" || state?.status === "initializing" || Boolean(state?.backgroundWork));
   const failed = bot.unread?.failed || (state?.nativeAttention && state.attentionReason === "error");
   const finished = bot.unread || (state?.nativeAttention && state.attentionReason === "finished");
-  const badge = waiting ? "pending" : failed ? "failed" : running ? "running" : finished ? "finished" : null;
-  const color = { pending: theme.colors.statusWarning, failed: theme.colors.statusDanger,
+  const badge = waiting ? "pending" : bot.unread?.permission ? "permission" : failed ? "failed" : running ? "running" : finished ? "finished" : null;
+  const color = { pending: theme.colors.statusWarning, permission: theme.colors.statusWarning, failed: theme.colors.statusDanger,
     running: theme.colors.accent, finished: theme.colors.statusSuccess };
-  const labels = { pending: "botPendingReview", failed: "botFailed", running: "botRunning", finished: "botFinished" } as const;
+  const labels = { pending: "botPendingReview", permission: "botPermissionUnread",
+    failed: "botFailed", running: "botRunning", finished: "botFinished" } as const;
   const size = badge === "pending" || badge === "running" ? 14 : 8;
   return <View>
     <Portrait bot={bot} size={30} />

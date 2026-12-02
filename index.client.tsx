@@ -1,25 +1,14 @@
 import { useEffect } from "react";
 import { QueryClientProvider } from "@tanstack/react-query";
-import { useTranslation, type PluginTimelineItemProps, type PluginClientContext, type PluginScreenProps, type PluginSidebarItemProps } from "@getpaseo/plugin/client";
+import { type PluginClientContext, type PluginScreenProps, type PluginSidebarItemProps } from "@getpaseo/plugin/client";
 import { AssistantSidebar } from "./client/sidebar";
 import { connectAssistantHost } from "./client/data";
 import { messages } from "./client/strings";
-import { ModalText, UiMetrics } from "./client/ui";
+import { UiMetrics } from "./client/ui";
 import { installReviews } from "./client/reviews";
 import { ApprovalSettings } from "./client/approval-settings";
-import { Markdown } from "@getpaseo/plugin/client/ui";
-import { View } from "react-native";
-import type { z } from "zod";
 import { REVIEW_KIND, reviewRow, scheduledResult, SCHEDULE_RESULT_KIND } from "./shared/bots";
-
-function ScheduledResult({ item: { data }, theme, layout }: PluginTimelineItemProps<z.infer<typeof scheduledResult>>) {
-  const { t } = useTranslation(messages);
-  return <UiMetrics compact={layout.compact || layout.platform !== "web"}><View style={{ gap: 8, paddingVertical: 8 }}>
-    <ModalText theme={theme} strong>{data.name || t("scheduleResult")}</ModalText>
-    {data.state !== "completed" && <ModalText theme={theme}>{t(data.state === "permission" ? "scheduleResultPermission" : "scheduleResultFailed")}</ModalText>}
-    {data.text && <Markdown>{data.text}</Markdown>}
-  </View></UiMetrics>;
-}
+import { ScheduledResult } from "./client/schedule-result";
 
 function OpenChat({ navigation, params }: PluginScreenProps) {
   // Paseo 0.17 exposes native Agent navigation to screens, but not to sidebar items.
@@ -47,7 +36,8 @@ export default function contribute(client: PluginClientContext) {
   });
   const removeNavigation = client.addScreen({ id: "open-chat", title: messages.message("assistants"), Component: OpenChat });
   const removeResult = client.addTimelineRenderer({
-    kind: SCHEDULE_RESULT_KIND, version: 1, schema: scheduledResult, Component: ScheduledResult,
+    kind: SCHEDULE_RESULT_KIND, version: 1, schema: scheduledResult,
+    Component: (props) => <QueryClientProvider client={cache}><ScheduledResult {...props} openScreen={client.openScreen} /></QueryClientProvider>,
   });
   const removeReview = client.addTimelineRenderer({
     kind: REVIEW_KIND, version: 1, schema: reviewRow, Component: reviews.Timeline,

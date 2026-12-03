@@ -8,7 +8,7 @@ import { defineAgentTool, type PluginServerContext } from "@getpaseo/plugin/serv
 import { z } from "zod";
 import { BOT_HOST_METADATA_KEY, BOT_METADATA_KEY, assistantChanges, assistantRpc, botCreate, botEdit,
   memForgetInput, memLsInput, memOverviewInput, memReadInput, memSearchInput, memUpsertInput,
-  scheduleAgentDefaults, reviewChanges, reviewRpc, skillAction, skillId, taskAction, eventTaskActions, type Bot, type HubBindingPreview, type ChangeTarget, type ReviewDraft, type ReviewRow, type ReviewScope, type Skill, type SkillManagementChange, type TaskAgent, type TaskChange, type TaskPermissions } from "./shared/bots";
+  REVIEW_KIND, scheduleAgentDefaults, reviewChanges, reviewRpc, skillAction, skillId, taskAction, eventTaskActions, type Bot, type HubBindingPreview, type ChangeTarget, type ReviewDraft, type ReviewRow, type ReviewScope, type Skill, type SkillManagementChange, type TaskAgent, type TaskChange, type TaskPermissions } from "./shared/bots";
 import { listAgentOptions, preferredAgentConfig, resolveBotConfig, selectAgentConfig, validateTaskAgent } from "./server/agent-config";
 import { createMemoryStore } from "./server/memory";
 import { EXTRACTOR_METADATA_KEY, extractTurnMemories } from "./server/memory-extractor";
@@ -198,8 +198,10 @@ export default function contribute(server: PluginServerContext) {
     for (const push of reviewListeners) push(proposed);
   }
 
-  function notifyReviews(scope: ReviewScope, proposed?: ProposedReview) {
-    if (scope.draftIds.length) reviewScopes.set(scope.agentId, scope);
+  function notifyReviews(scope: Omit<ReviewScope, "revision">, proposed?: ProposedReview) {
+    if (scope.draftIds.length) reviewScopes.set(scope.agentId, {
+      ...scope, revision: (reviewScopes.get(scope.agentId)?.revision ?? 0) + 1,
+    });
     else reviewScopes.delete(scope.agentId);
     broadcastReviews(proposed);
   }
@@ -227,7 +229,8 @@ export default function contribute(server: PluginServerContext) {
     const store = await reviews;
     const previous = input.replace && store.list(botId, agentId).find(({ id }) => id === input.replace);
     const draft = await store.propose(botId, agentId, input);
-    notifyReviews({ agentId, botId, workspaceId, draftIds: store.list(botId, agentId).map(({ id }) => id) },
+    notifyReviews({ agentId, botId, workspaceId, anchorId: reviewScopes.get(agentId)?.anchorId ?? draft.id,
+      conflictId: reviewScopes.get(agentId)?.conflictId, draftIds: store.list(botId, agentId).map(({ id }) => id) },
       { agentId, id: draft.id, replace: input.replace });
     if (previous) await publishReview(paseo, agentId, previous, "replaced");
     await publishReview(paseo, agentId, draft, "pending");
@@ -669,6 +672,18 @@ export default function contribute(server: PluginServerContext) {
       const bot = await assistantStore.get(botId);
       await assertBotAgent(paseo, assistantStore, bot, agentId);
       if (input.op === "list") return { drafts: store.list(botId, agentId) };
+      if (input.op === "reveal") {
+        const scope = reviewScopes.get(agentId);
+        const drafts = store.list(botId, agentId);
+        if (!scope || scope.anchorId !== input.anchorId || !drafts.length) return { drafts };
+        const anchorId = randomUUID();
+        await paseo.agents.ref(agentId).timeline.append({
+          type: "plugin", id: anchorId, kind: REVIEW_KIND, version: 1,
+          data: { id: anchorId, name: "", state: "anchor" },
+        });
+        notifyReviews({ ...scope, anchorId });
+        return { drafts };
+      }
       const profile = input.op === "confirm" ? input.profile : undefined;
       if (input.op === "confirm") {
         const draft = store.list(botId, agentId).find(({ id }) => input.id === id);
@@ -691,7 +706,7 @@ export default function contribute(server: PluginServerContext) {
       }
       const scope = reviewScopes.get(agentId);
       const drafts = store.list(botId, agentId);
-      if (scope) notifyReviews({ ...scope, draftIds: drafts.map(({ id }) => id) }, result.replacement &&
+      if (scope) notifyReviews({ ...scope, conflictId: result.replacement?.id, draftIds: drafts.map(({ id }) => id) }, result.replacement &&
         { agentId, id: result.replacement.id, replace: input.id, conflict: true });
       if (result.replacement) {
         await publishReview(paseo, agentId, result.draft, "replaced");
@@ -1056,7 +1071,8 @@ export default function contribute(server: PluginServerContext) {
               notify({ id: bot.id, area: "tasks" });
               return {};
             }
-            return { tasks: await manageTasks(paseo, bot, input.change) };
+            return { tasks: await manageTasks(paseo, bot, input.change),
+              ...(input.change.action === "list" && hubCapable && { hubEventsSupported: true as const }) };
         }
       } catch (error) {
         return { error: errorCode(error) };

@@ -1,7 +1,7 @@
-import { createContext, useContext, useState, useSyncExternalStore, type ReactNode } from "react";
+import { createContext, useContext, useId, useState, useSyncExternalStore, type ReactNode, type Ref } from "react";
 import type { PluginHostProps } from "@getpaseo/plugin/client";
 import { Icon, TextInput } from "@getpaseo/plugin/client/ui";
-import { ActivityIndicator, Pressable, Text, View, type PressableStateCallbackType } from "react-native";
+import { ActivityIndicator, Pressable, Text, View, type PressableStateCallbackType, type TextInput as NativeTextInput } from "react-native";
 import type { Bot } from "../shared/bots";
 import type { AssistantData } from "./data";
 import { getUiTypography, subscribeToUiTypography } from "./web";
@@ -99,9 +99,9 @@ export function Portrait({ bot, size = 36 }: { bot: Pick<Bot, "portrait" | "colo
   );
 }
 
-export function Button({ theme, label, onPress, icon, primary, danger, disabled, iconOnly, busy, quiet, outline }: {
+export function Button({ theme, label, onPress, icon, primary, danger, disabled, iconOnly, busy, quiet, outline, accessibleLabel }: {
   theme: Theme; label: string; onPress(): void; icon?: string; primary?: boolean; danger?: boolean;
-  disabled?: boolean; iconOnly?: boolean; busy?: boolean; quiet?: boolean; outline?: boolean;
+  disabled?: boolean; iconOnly?: boolean; busy?: boolean; quiet?: boolean; outline?: boolean; accessibleLabel?: string;
 }) {
   const { colors } = theme;
   const { fontFamily, fontSize, target } = useUiMetrics();
@@ -110,17 +110,21 @@ export function Button({ theme, label, onPress, icon, primary, danger, disabled,
   const tint = filled ? colors.accentForeground : danger && primary ? colors.statusDanger
     : quiet || iconOnly ? colors.foregroundMuted : colors.foreground;
   return (
-    <Pressable accessibilityRole="button" accessibilityLabel={label} accessibilityState={{ disabled: disabled || busy, busy }}
+    <Pressable accessibilityRole="button" accessibilityLabel={accessibleLabel ?? label} accessibilityState={{ disabled: disabled || busy, busy }}
       disabled={disabled || busy} onPress={onPress} onFocus={() => setFocused(true)} onBlur={() => setFocused(false)}
       style={({ pressed, hovered }: PressableStateCallbackType & { hovered?: boolean }) => ({
-        ...row, justifyContent: "center", minHeight: target, minWidth: target, paddingHorizontal: iconOnly ? 0 : 12,
+        ...row, justifyContent: "center", maxWidth: "100%", minHeight: target, minWidth: target, paddingHorizontal: iconOnly ? 0 : 12,
         backgroundColor: filled ? colors.accent : pressed || hovered ? colors.surface2 : iconOnly || quiet || outline ? "transparent" : colors.surface1,
         borderWidth: 1, borderRadius: 8,
-        borderColor: focused ? colors.accent : danger && primary ? colors.statusDanger : iconOnly || quiet || filled ? "transparent" : outline ? colors.foregroundMuted : colors.border,
+        borderColor: focused && !primary ? colors.accent : danger && primary ? colors.statusDanger : iconOnly || quiet || filled ? "transparent" : outline ? colors.foregroundMuted : colors.border,
         opacity: disabled && !busy ? .5 : filled && (pressed || hovered) ? .86 : 1,
       })}>
+      {primary && focused && <View pointerEvents="none" aria-hidden style={{
+        position: "absolute", top: -4, bottom: -4, left: -4, right: -4,
+        borderWidth: 2, borderRadius: 11, borderColor: colors.foreground,
+      }} />}
       {busy ? <ActivityIndicator size={14} color={tint} /> : icon && <Icon name={icon} size={16} color={tint} />}
-      {!iconOnly && <Text style={{ color: tint, fontWeight: primary ? "600" : "500", fontFamily, fontSize }}>{label}</Text>}
+      {!iconOnly && <Text style={{ flexShrink: 1, color: tint, fontWeight: primary ? "600" : "500", fontFamily, fontSize }}>{label}</Text>}
     </Pressable>
   );
 }
@@ -149,26 +153,28 @@ export function ConfirmDelete({ theme, data, title, onCancel, onDelete }: {
 }
 
 export function Field({ theme, label, placeholder, value, onChangeText, multiline, code, maxLength,
-  autoFocus, editable, keyboardType, onSubmitEditing, invalid, icon, describedBy, hideLabel }: {
+  autoFocus, editable, keyboardType, onSubmitEditing, invalid, icon, describedBy, hideLabel, inputRef, error }: {
   theme: Theme; label: string; value: string; onChangeText(value: string): void;
   placeholder?: string; multiline?: boolean; code?: boolean; maxLength?: number;
   autoFocus?: boolean; editable?: boolean; keyboardType?: "url"; onSubmitEditing?(): void;
   invalid?: boolean; icon?: string; describedBy?: string; hideLabel?: boolean;
+  inputRef?: Ref<NativeTextInput>; error?: string;
 }) {
   const { fontFamily, fontSize, target } = useUiMetrics();
+  const errorId = useId();
   return (
     <View style={{ gap: 8 }}>
       {!hideLabel && <ModalText theme={theme} strong size="caption">{label}</ModalText>}
       <View>
-        <TextInput accessibilityLabel={label} value={value} onChangeText={onChangeText} multiline={multiline}
+        <TextInput ref={inputRef} accessibilityLabel={label} value={value} onChangeText={onChangeText} multiline={multiline}
           autoFocus={autoFocus} editable={editable} keyboardType={keyboardType} inputMode={keyboardType}
           autoComplete={keyboardType === "url" ? "off" : undefined} spellCheck={keyboardType === "url" ? false : undefined}
           onSubmitEditing={onSubmitEditing}
-          aria-invalid={invalid} aria-describedby={describedBy} returnKeyType={onSubmitEditing ? "go" : undefined}
+          aria-invalid={invalid || !!error} aria-describedby={error ? errorId : describedBy} returnKeyType={onSubmitEditing ? "go" : undefined}
           placeholder={placeholder} placeholderTextColor={theme.colors.foregroundMuted}
           autoCapitalize={code ? "none" : "sentences"} autoCorrect={!code} textAlignVertical={multiline ? "top" : "center"}
           maxLength={maxLength} style={{
-            borderColor: invalid ? theme.colors.statusDanger : theme.colors.border, borderWidth: 1, borderRadius: 8,
+            borderColor: invalid || error ? theme.colors.statusDanger : theme.colors.border, borderWidth: 1, borderRadius: 8,
             minHeight: multiline ? Math.max(96, Math.ceil(fontSize * 6)) : Math.max(target, 36),
             paddingHorizontal: 12, paddingStart: icon ? 36 : 12, paddingVertical: 8, color: theme.colors.foreground, backgroundColor: theme.colors.surface0,
             fontFamily, fontSize, lineHeight: Math.ceil(fontSize * 1.5),
@@ -177,6 +183,7 @@ export function Field({ theme, label, placeholder, value, onChangeText, multilin
           <Icon name={icon} size={16} color={theme.colors.foregroundMuted} />
       </View>}
       </View>
+      {error && <View nativeID={errorId}><Status theme={theme} text={error} /></View>}
     </View>
   );
 }

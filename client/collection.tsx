@@ -190,7 +190,7 @@ export function Collection({ theme, id, data, locale, tab, details, hostId }: Pr
       icon={tab === "memory" ? "NotebookPen" : tab === "skills" ? "Layers" : "CalendarClock"}>
       {actions}
     </ModalState>}
-    {tab === "tasks" && <HubEventTasks {...{ theme, id, hostId }} data={scoped} />}
+    {tab === "tasks" && query.data?.hubEventsSupported && <HubEventTasks {...{ theme, id, hostId }} data={scoped} />}
   </View>;
 }
 
@@ -203,11 +203,9 @@ function HubEventTasks({ theme, id, data, hostId }: Props & { hostId?: string })
     queryFn: () => data.call({ op: "tasks", id, change: { action: "list", kind: "event" } }),
     retry: false,
   });
-  const supported = bindings.data?.eventTasks !== undefined;
   const query = useQuery({
     queryKey: ["assistants", id, "hub-triggers", hostId, cursor],
     queryFn: () => data.call({ op: "tasks", id, change: { action: "list_hub_triggers", cursor } }),
-    enabled: supported,
     retry: false,
   });
   const [review, setReview] = useState<AssistantResult["hubReview"]>();
@@ -244,7 +242,6 @@ function HubEventTasks({ theme, id, data, hostId }: Props & { hostId?: string })
     }
   }
 
-  if (!supported) return null;
   if (review) return <View style={{ gap: 12 }}>
     <ModalText theme={theme} strong>{review.trigger.name}</ModalText>
     <HubReviewDetails draft={review} {...{ theme, t }} showPrompt />

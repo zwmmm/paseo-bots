@@ -99,3 +99,24 @@ export function observeChatViewport(card: unknown, update: (height: number) => v
   measure();
   return () => observer.disconnect();
 }
+
+export function reviewFocus(view: unknown) {
+  if (Platform.OS !== "web" || !view) return;
+  const node = view as {
+    ownerDocument: { activeElement: unknown; body: unknown };
+    contains(element: unknown): boolean;
+    getClientRects(): { length: number };
+    focus(options: { preventScroll: boolean }): void;
+    scrollIntoView(options: { block: "nearest" }): void;
+  };
+  const { ownerDocument: doc } = node;
+  const focused = node.contains(doc.activeElement);
+  return {
+    visible: node.getClientRects().length > 0,
+    ownsFocus: () => node.contains(doc.activeElement) || (focused && doc.activeElement === doc.body),
+    reveal(focus = false) {
+      if (focus) node.focus({ preventScroll: true });
+      node.scrollIntoView({ block: "nearest" });
+    },
+  };
+}

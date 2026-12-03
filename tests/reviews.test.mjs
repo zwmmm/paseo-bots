@@ -112,7 +112,7 @@ test("one creation review saves private Skills and retries only the selected fai
   const input = {
     kind: "bot.create", profile: { name: "Research desk", role: "Write briefs." },
     skills: [{ id: "brief", description: "Write a brief", body: "Cite evidence." }],
-    tasks: ["Daily", "Weekly", "Unselected"].map((name) => ({
+    tasks: ["Daily", "Weekly", "Monthly", "Unselected"].map((name) => ({
       name, prompt: "Read notes.", cron: "0 9 * * *", timezone: "Asia/Shanghai",
       agent: { provider: "codex", modeId: "default" },
     })),
@@ -120,25 +120,49 @@ test("one creation review saves private Skills and retries only the selected fai
       attempts.push([bot.id, task.name]);
       assert.equal((await store.get(bot.id)).name, "Edited desk");
       assert.equal((await skillModule.createSkills(store.workspace(bot.id)).readEnabled("brief")).body, "Cite evidence.");
-      if (task.name === "Weekly" && attempts.length === 2) throw new Error("TASK_OPERATION_FAILED");
+      if (task.name !== "Daily" && attempts.filter(([, name]) => name === task.name).length === 1) throw new Error("TASK_OPERATION_FAILED");
       await store.setSchedule(bot.id, task.name, true);
     },
   };
   const draft = await reviews.propose("primary", "agent-one", input);
   assert.deepEqual(draft.skills.map(({ id }) => id), ["brief"]);
-  assert.equal(draft.tasks.length, 3);
+  assert.equal(draft.tasks.length, 4);
   assert.equal((await store.list()).length, 1);
+  const next = await reviews.propose("primary", "agent-one", {
+    kind: "bot.create", profile: { name: "Next desk" },
+  });
   const edited = { ...draft.after, name: "Edited desk", delegationNote: "Provide the sources for a brief." };
-  const { pending } = await reviews.resolve("primary", "agent-one", draft.id, "confirm", [0, 1], edited);
+  const { pending } = await reviews.resolve("primary", "agent-one", draft.id, "confirm", [0, 1, 2], edited);
   assert.deepEqual(pending.after, edited);
-  await assert.rejects(reviews.resolve("primary", "agent-one", draft.id, "confirm", [0, 1], edited), /REVIEW_NOT_FOUND/);
-  assert.deepEqual(pending.tasks.map(({ state }) => state), ["created", "failed", "unselected"]);
+  await assert.rejects(reviews.resolve("primary", "agent-one", draft.id, "confirm", [0, 1, 2], edited), /REVIEW_NOT_FOUND/);
+  assert.deepEqual(pending.tasks.map(({ state }) => state), ["created", "failed", "failed", "unselected"]);
   const [, bot] = await store.list();
   assert.deepEqual(bot.scheduleIds, ["Daily"]);
-  await assert.rejects(reviews.resolve("primary", "agent-one", draft.id, "retry", [2]), /REVIEW_NOT_FOUND/);
-  await reviews.resolve("primary", "agent-one", draft.id, "retry", [1]);
-  assert.deepEqual((await store.get(bot.id)).scheduleIds, ["Daily", "Weekly"]);
-  assert.deepEqual(attempts, [[bot.id, "Daily"], [bot.id, "Weekly"], [bot.id, "Weekly"]]);
+  await assert.rejects(reviews.resolve("primary", "agent-one", draft.id, "retry", [3]), /REVIEW_NOT_FOUND/);
+  const { pending: stillFailed } = await reviews.resolve("primary", "agent-one", draft.id, "retry", [1]);
+  assert.deepEqual(stillFailed.tasks.map(({ state }) => state), ["created", "created", "failed", "unselected"]);
+  await assert.rejects(reviews.resolve("primary", "agent-one", next.id, "confirm"), /REVIEW_NOT_FOUND/);
+  await assert.rejects(reviews.resolve("primary", "agent-one", draft.id, "retry", [1]), /REVIEW_NOT_FOUND/);
+  await reviews.resolve("primary", "agent-one", draft.id, "retry", [2]);
+  assert.deepEqual((await store.get(bot.id)).scheduleIds, ["Daily", "Weekly", "Monthly"]);
+  assert.deepEqual(attempts, [[bot.id, "Daily"], [bot.id, "Weekly"], [bot.id, "Monthly"], [bot.id, "Weekly"], [bot.id, "Monthly"]]);
+  assert.deepEqual(reviews.list("primary", "agent-one"), [next]);
   assert.equal((await store.get("primary")).scheduleIds, undefined);
   assert.deepEqual(await skillModule.createSkills(store.workspace("primary")).list(), []);
+});
+
+test("queued reviews preserve their order through replacement and block out-of-order decisions", async (t) => {
+  const { reviews } = await fixture(t);
+  const propose = (name, replace) => reviews.propose("primary", "agent-one", {
+    kind: "bot.create", profile: { name }, replace,
+  });
+  const first = await propose("First");
+  const second = await propose("Second");
+  const third = await propose("Third");
+  const replacement = await propose("First revised", first.id);
+  assert.deepEqual(reviews.list("primary", "agent-one").map(({ id }) => id), [replacement.id, second.id, third.id]);
+  await assert.rejects(reviews.resolve("primary", "agent-one", second.id, "discard"), /REVIEW_NOT_FOUND/);
+  await reviews.resolve("primary", "agent-one", replacement.id, "confirm");
+  await reviews.resolve("primary", "agent-one", second.id, "discard");
+  assert.deepEqual(reviews.list("primary", "agent-one").map(({ id }) => id), [third.id]);
 });

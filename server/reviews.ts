@@ -40,7 +40,7 @@ export function reviewName(draft: ReviewDraft) {
 export function createReviews(store: ReturnType<typeof createStore>, root: string, imports?: ReturnType<typeof createBotImports>) {
   type Entry = { botId: string; agentId: string; input: ReviewInput; draft: ReviewDraft; managed?: ManagedReview;
     creation?: Awaited<ReturnType<typeof prepareBotCreation>> };
-  const pending = new Map<string, Entry>();
+  let pending = new Map<string, Entry>();
   const discarded = new Map<string, { botId: string; agentId: string; draft: ReviewDraft }>();
   const serialize = createSerialQueue();
 
@@ -50,7 +50,7 @@ export function createReviews(store: ReturnType<typeof createStore>, root: strin
     return entry;
   }
 
-  async function prepare(botId: string, agentId: string, input: ReviewInput, managed?: ManagedReview): Promise<ReviewDraft> {
+  async function prepare(botId: string, agentId: string, input: ReviewInput, managed?: ManagedReview, replace = input.replace): Promise<ReviewDraft> {
     const id = randomUUID();
     let draft: ReviewDraft;
     let creation: Entry["creation"];
@@ -89,7 +89,12 @@ export function createReviews(store: ReturnType<typeof createStore>, root: strin
         draft = { id, ...managed.preview };
         break;
     }
-    pending.set(id, { botId, agentId, input, draft, managed, creation });
+    const entry = { botId, agentId, input, draft, managed, creation };
+    if (replace) {
+      pending = new Map([...pending].map(([key, value]) => key === replace ? [id, entry] : [key, value]));
+    } else {
+      pending.set(id, entry);
+    }
     return draft;
   }
 
@@ -125,13 +130,14 @@ export function createReviews(store: ReturnType<typeof createStore>, root: strin
         throw new Error("REVIEW_NOT_FOUND");
       }
       const draft = await prepare(botId, agentId, input);
-      if (input.replace) pending.delete(input.replace);
       if (replaced?.kind === "bot.create" && replaced.importRef && input.kind === "bot.create" &&
         replaced.importRef !== input.importRef) await imports?.release(replaced.importRef);
       return draft;
     }),
     resolve: (botId: string, agentId: string, id: string, op: ReviewOperation, selected: number[] = [], profile?: Profile) => serialize(async (): Promise<ReviewResolution> => {
       const entry = get(botId, agentId, id);
+      const first = [...pending.values()].find((review) => review.botId === botId && review.agentId === agentId);
+      if (entry !== first) throw new Error("REVIEW_NOT_FOUND");
       const { input, draft, managed, creation } = entry;
       if (profile && (op !== "confirm" || draft.kind !== "bot.create" || draft.created)) throw new Error("REVIEW_NOT_FOUND");
       if (op === "retry" && !creation) throw new Error("REVIEW_NOT_FOUND");
@@ -154,8 +160,7 @@ export function createReviews(store: ReturnType<typeof createStore>, root: strin
         if (managed && "prepare" in input) {
           const current = await input.prepare();
           if (current.revision !== managed.revision || JSON.stringify(current.preview) !== JSON.stringify(managed.preview)) {
-            const replacement = await prepare(botId, agentId, input, current);
-            pending.delete(id);
+            const replacement = await prepare(botId, agentId, input, current, id);
             return { draft, replacement };
           }
           await current.apply();
@@ -173,13 +178,12 @@ export function createReviews(store: ReturnType<typeof createStore>, root: strin
           if (!(error instanceof Error) || error.message !== "REVIEW_CONFLICT") throw error;
           let replacement: ReviewDraft;
           try {
-            replacement = await prepare(botId, agentId, input);
+            replacement = await prepare(botId, agentId, input, undefined, id);
           } catch (refreshError) {
             if (!(refreshError instanceof Error) || refreshError.message !== "REVIEW_NO_CHANGES") throw refreshError;
             pending.delete(id);
             return { draft };
           }
-          pending.delete(id);
           return { draft, replacement };
         }
       }

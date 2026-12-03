@@ -290,7 +290,7 @@ export const assistantRpc = defineRpc({
   output: z.object({
     agentOptions: agentOptions.optional(), bots: z.array(bot).optional(), bot: bot.optional(), agent: agentRef.optional(), memories: z.array(memory).optional(),
     skills: z.array(skill).optional(), tasks: z.array(task).optional(), error: z.string().optional(),
-    eventTasks: z.array(eventTask).optional(), hubReview: hubBindingPreview.extend({ id }).optional(),
+    hubEventsSupported: z.literal(true).optional(), eventTasks: z.array(eventTask).optional(), hubReview: hubBindingPreview.extend({ id }).optional(),
     hubTriggers: z.array(hubTrigger).optional(), hubUrl: z.url().optional(),
     hubAccessUnknown: z.literal(true).optional(), nextCursor: z.uuid().optional(),
     reachableHostIds: z.array(id).optional(), registeredHostIds: z.array(id).optional(),
@@ -336,7 +336,7 @@ const reviewDraft = z.object({ id }).and(z.discriminatedUnion("kind", [
   skillManagementReview, taskChangeReview, hubBindingPreview,
 ]));
 export const reviewRow = z.object({
-  id, name: z.string(), state: z.enum(["pending", "confirmed", "queued", "discarded", "replaced"]), conflict: z.boolean().optional(),
+  id, name: z.string(), state: z.enum(["pending", "confirmed", "queued", "discarded", "replaced", "anchor"]), conflict: z.boolean().optional(),
   hubAction: z.enum(["bind", "unbind"]).optional(),
 });
 export const REVIEW_KIND = "bot-change-review";
@@ -344,6 +344,7 @@ export const reviewRpc = defineRpc({
   name: "assistant-reviews",
   input: z.object({ botId, agentId: id }).and(z.discriminatedUnion("op", [
     z.object({ op: z.literal("list") }),
+    z.object({ op: z.literal("reveal"), anchorId: id }),
     z.object({ op: z.literal("confirm"), id, selectedTasks: z.array(z.number().int().nonnegative()).max(100).optional(),
       profile: profileResult.optional() }),
     z.object({ op: z.literal("retry"), id, taskIndex: z.number().int().nonnegative() }),
@@ -355,7 +356,7 @@ export const reviewRpc = defineRpc({
     error: z.string().optional(),
   }),
 });
-const reviewScope = z.object({ botId, agentId: id, workspaceId: id, draftIds: z.array(id) });
+const reviewScope = z.object({ botId, agentId: id, workspaceId: id, anchorId: id, conflictId: id.optional(), revision: z.number().int().positive(), draftIds: z.array(id) });
 export const reviewChanges = defineSubscription({
   name: "assistant-review-changes", input: z.object({}),
   event: z.object({

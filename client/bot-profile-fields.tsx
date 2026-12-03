@@ -1,6 +1,6 @@
-import { useState, type ReactNode } from "react";
+import { useLayoutEffect, useRef, useState, type ReactNode } from "react";
 import { Icon, ScrollView } from "@getpaseo/plugin/client/ui";
-import { Pressable, View } from "react-native";
+import { Pressable, View, type TextInput } from "react-native";
 import { portraitChoices, type Profile } from "../shared/bots";
 import { BotAgentSettings } from "./bot-agent-settings";
 import { ColorPicker } from "./color-picker";
@@ -13,22 +13,26 @@ const colors = [
 
 export const defaultBotColor = colors[0][1];
 
-export function BotProfileFields({ theme, data, profile, onChange, id, hostId, hostField, pending = data.pending }: {
+export function BotProfileFields({ theme, data, profile, onChange, id, hostId, hostField, pending = data.pending, nameError, nameFocusRequest }: {
   theme: Theme; data: AssistantData; profile: Profile; onChange(fields: Partial<Profile>): void;
-  id?: string; hostId?: string; hostField?: ReactNode; pending?: boolean;
+  id?: string; hostId?: string; hostField?: ReactNode; pending?: boolean; nameError?: string; nameFocusRequest?: number;
 }) {
   const { t } = data;
   const { target } = useUiMetrics();
   const { name, role, portrait, color, delegationNote, agentConfig } = profile;
   const [customizing, setCustomizing] = useState(false);
-  const column = { flexBasis: 200, flexGrow: 1, flexShrink: 1, minWidth: 0 };
+  const nameInput = useRef<TextInput>(null);
+  useLayoutEffect(() => {
+    if (nameFocusRequest) nameInput.current?.focus();
+  }, [nameFocusRequest]);
+  const column = { flexBasis: 140, flexGrow: 1, flexShrink: 1, minWidth: 0 };
   const setColor = (color: string) => onChange({ color });
 
   return <View style={{ gap: 12 }}>
     <View style={{ ...wrapRow, alignItems: "flex-start", gap: 12 }}>
       <View style={column}>
         <Field theme={theme} label={t("name")} placeholder={t("namePlaceholder")} value={name}
-          onChangeText={(name) => onChange({ name })} editable={!pending} maxLength={80} />
+          onChangeText={(name) => onChange({ name })} inputRef={nameInput} error={nameError} editable={!pending} maxLength={80} />
       </View>
       {hostField && <View style={[column, { gap: 8 }]}>
         <ModalText theme={theme} strong size="caption">{t("host")}</ModalText>

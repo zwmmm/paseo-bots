@@ -1,24 +1,27 @@
-import { useEffect, useRef, useState, useSyncExternalStore } from "react";
+import { useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore } from "react";
 import { Platform, View, useWindowDimensions } from "react-native";
-import { type PluginClientContext, type PluginTimelineItemProps, useTranslation } from "@getpaseo/plugin/client";
+import { type PluginClientContext, type PluginButtonRegistration, type PluginTimelineItemProps, useTranslation } from "@getpaseo/plugin/client";
 import { QueryClientProvider, type QueryClient } from "@tanstack/react-query";
 import { reviewChanges, reviewRpc, type Profile, type ReviewDraft, type ReviewRow, type ReviewScope } from "../shared/bots";
 import { BotProfileFields } from "./bot-profile-fields";
 import { assistantErrorKey, useAssistantData } from "./data";
-import { ReviewPanel, reviewLabels } from "./review-panel";
+import { ReviewPanel, reviewLabels, reviewObjectName } from "./review-panel";
 import { messages } from "./strings";
-import { ModalText, UiMetrics, type Theme } from "./ui";
-import { observeChatViewport } from "./web";
+import { ModalText, UiMetrics, wrapRow, type Theme } from "./ui";
+import { observeChatViewport, reviewFocus } from "./web";
 
 type Resolve = "confirm" | "discard" | "retry";
 type RowProps = PluginTimelineItemProps<ReviewRow>;
 const rowLabels = {
-  pending: "reviewPending", confirmed: "reviewConfirmed", queued: "reviewQueued", discarded: "reviewDiscarded", replaced: "reviewReplaced",
+  confirmed: "reviewConfirmed", queued: "reviewQueued", discarded: "reviewDiscarded", replaced: "reviewReplaced",
 } as const;
 
 export function installReviews(client: PluginClientContext, cache: QueryClient) {
   let scopes: Map<string, ReviewScope> | null = null;
-  const submitting = new Set<string>();
+  const anchors = new Map<string, View>();
+  const pills = new Map<string, PluginButtonRegistration<ReturnType<typeof messages.message>>>();
+  const revealing = new Set<string>();
+  const submitting = new Map<string, ReviewScope>();
   const lists = new WeakMap<ReviewScope, ReturnType<typeof load>>();
   const listeners = new Set<() => void>();
   const subscribe = (listener: () => void) => {
@@ -43,56 +46,137 @@ export function installReviews(client: PluginClientContext, cache: QueryClient) 
     return request;
   }
 
-  async function submit(agentId: string, id: string, run: () => Promise<void>) {
-    if (submitting.has(agentId) || !scopes?.get(agentId)?.draftIds.includes(id)) return;
-    submitting.add(agentId);
+  async function submit(agentId: string, id: string, run: () => Promise<boolean>, beforeUnlock: (finished: boolean) => void) {
+    const scope = scopes?.get(agentId);
+    if (submitting.has(agentId) || scope?.draftIds[0] !== id) return;
+    submitting.set(agentId, scope);
     emit();
+    let finished = false;
     try {
-      await run();
+      finished = await run();
     } finally {
+      beforeUnlock(finished);
       submitting.delete(agentId);
       emit();
     }
   }
 
+  function syncPills() {
+    for (const [agentId, pill] of pills) {
+      if (scopes?.has(agentId)) continue;
+      pill.remove();
+      pills.delete(agentId);
+    }
+    for (const { agentId, workspaceId } of scopes?.values() ?? []) {
+      if (pills.has(agentId)) continue;
+      const title = messages.message("reviewOpen");
+      pills.set(agentId, client.addComposerPill({
+        id: "queued-review", agentId, workspaceId,
+        button: { title, icon: "FilePenLine", behavior: { kind: "action", async onPress() {
+          const scope = scopes?.get(agentId);
+          if (!scope || revealing.has(agentId) || submitting.has(agentId)) return;
+          const focus = reviewFocus(anchors.get(scope.anchorId));
+          if (focus?.visible) {
+            focus.reveal(true);
+            return;
+          }
+          revealing.add(agentId);
+          try {
+            await client.rpc(reviewRpc, { botId: scope.botId, agentId, op: "reveal", anchorId: scope.anchorId });
+          } finally {
+            revealing.delete(agentId);
+          }
+        } } },
+      }));
+    }
+  }
+
   const stop = client.subscribe(reviewChanges, {}, ({ scopes: next }) => {
-    scopes = new Map(next.map((scope) => [scope.agentId, scope]));
+    scopes = new Map(next.map((scope) => {
+      const previous = scopes?.get(scope.agentId);
+      return [scope.agentId, previous?.anchorId === scope.anchorId && previous.revision === scope.revision ? previous : scope];
+    }));
+    syncPills();
     emit();
   });
   void stop.ready.catch(() => undefined);
 
   function Timeline({ item: { data }, agentId, theme, layout, host }: RowProps) {
     const { t } = useTranslation(messages);
-    const scope = useSyncExternalStore(subscribe, () => scopes?.get(agentId));
+    const scope = useSyncExternalStore(subscribe, () => submitting.get(agentId) ?? scopes?.get(agentId));
     const ready = useSyncExternalStore(subscribe, () => scopes !== null);
     const locked = useSyncExternalStore(subscribe, () => submitting.has(agentId));
+    const isAnchor = scope?.anchorId === data.id;
     const available = data.state === "pending" && scope?.draftIds.includes(data.id);
-    const status = ready && data.state === "pending" && !available ? "reviewExpired"
+    const status = data.state === "pending" ? "reviewExpired"
       : data.state === "confirmed" && data.hubAction ? (data.hubAction === "bind" ? "hubBound" : "hubUnbound")
-      : rowLabels[data.state];
+      : data.state === "anchor" ? undefined : rowLabels[data.state];
+    const receipt = data.state !== "anchor" && (data.state !== "pending" || (ready && !available && !isAnchor));
+    if (!isAnchor && !receipt) return null;
     return <UiMetrics compact={layout.compact || layout.platform !== "web"}>
-      <QueryClientProvider client={cache}>
-        <ReviewCard key={agentId + "/" + data.id} {...{ data, theme, host }}
-          scope={available ? scope : undefined} locked={locked}
-          status={t(status)}
-          client={client} loadDrafts={loadDrafts} submit={(run) => submit(agentId, data.id, run)} />
-      </QueryClientProvider>
+      {receipt && status && <View testID="paseo-bots-review-receipt" style={{ ...wrapRow, paddingVertical: 4 }} accessibilityLiveRegion="polite">
+        <ModalText theme={theme} size="caption" strong>{data.name}</ModalText>
+        <ModalText theme={theme} size="caption" muted>{t(status)}</ModalText>
+      </View>}
+      {isAnchor && <Slot {...{ scope, theme, host, locked }} row={data} />}
     </UiMetrics>;
+  }
+
+  function Slot({ scope, theme, host, locked, row }: {
+    scope: ReviewScope; theme: Theme; host: RowProps["host"]; locked: boolean; row?: ReviewRow;
+  }) {
+    const { agentId } = scope;
+    const draftId = scope.draftIds[0];
+    const anchor = useRef<View>(null);
+    const lastFocus = useRef<ReturnType<typeof reviewFocus>>(undefined);
+    const restoreFocus = useRef<ReturnType<typeof reviewFocus>>(undefined);
+    const previousId = useRef(draftId);
+
+    useLayoutEffect(() => {
+      if (anchor.current) anchors.set(scope.anchorId, anchor.current);
+      return () => { anchors.delete(scope.anchorId); };
+    }, [scope.anchorId]);
+    useLayoutEffect(() => {
+      if (draftId === previousId.current) return;
+      previousId.current = draftId;
+      const focus = restoreFocus.current ?? lastFocus.current;
+      restoreFocus.current = undefined;
+      const [focused] = client.composers({ focused: true });
+      if (focus?.ownsFocus() && focused && focused === client.composers({ agentId })[0]) focus.reveal(true);
+    }, [agentId, draftId]);
+
+    return <View ref={anchor} tabIndex={-1} testID="paseo-bots-review-anchor"
+      onFocus={() => { lastFocus.current = reviewFocus(anchor.current); }}
+      onBlur={() => { lastFocus.current = undefined; }}>
+      <QueryClientProvider client={cache}>
+        <ReviewCard key={draftId} {...{ theme, host, scope, locked, client, loadDrafts }}
+          id={draftId} row={draftId === row?.id ? row : undefined}
+          submit={(run) => {
+            const focus = reviewFocus(anchor.current);
+            return submit(agentId, draftId, run, (finished) => {
+              if (finished || scopes?.get(agentId)?.draftIds[0] !== draftId) restoreFocus.current = focus;
+            });
+          }} />
+      </QueryClientProvider>
+    </View>;
   }
 
   return { Timeline, useScopes: () => useSyncExternalStore(subscribe, getScopes), dispose() {
     stop();
+    for (const pill of pills.values()) pill.remove();
+    pills.clear();
+    anchors.clear();
     scopes = null;
     submitting.clear();
     listeners.clear();
   } };
 }
 
-function ReviewCard({ client, data: row, scope, theme, host, status, locked, loadDrafts, submit }: {
-  client: PluginClientContext; data: ReviewRow; scope?: ReviewScope; theme: Theme; host: RowProps["host"];
-  status: string; locked: boolean;
+function ReviewCard({ client, id, row, scope, theme, host, locked, loadDrafts, submit }: {
+  client: PluginClientContext; id: string; row?: ReviewRow; scope: ReviewScope; theme: Theme; host: RowProps["host"];
+  locked: boolean;
   loadDrafts(scope: ReviewScope): Promise<{ drafts: ReviewDraft[]; error?: string }>;
-  submit(run: () => Promise<void>): Promise<void>;
+  submit(run: () => Promise<boolean>): Promise<void>;
 }) {
   const data = useAssistantData();
   const { t } = data;
@@ -100,22 +184,23 @@ function ReviewCard({ client, data: row, scope, theme, host, status, locked, loa
   const card = useRef<View>(null);
   const [viewport, setViewport] = useState<number>();
   useEffect(() => observeChatViewport(card.current, setViewport), []);
-  const maxHeight = Math.floor((Platform.OS === "web" ? viewport ?? height : height) * 0.85);
-  const { id } = row;
+  const maxHeight = Math.floor((Platform.OS === "web" ? viewport ?? height : height) * 0.72);
+  const [width, setWidth] = useState<number>();
+  const showDetails = useRef(false);
   const [draft, setDraft] = useState<ReviewDraft>();
   const [edited, setEdited] = useState<Profile>();
   const [selectedTasks, setSelectedTasks] = useState<number[]>([]);
   const [loading, setLoading] = useState(false);
   const [loadFailed, setLoadFailed] = useState(false);
   const [attempt, setAttempt] = useState(0);
-  const [error, setError] = useState<"" | "incomplete" | "reviewExpired" | ReturnType<typeof assistantErrorKey>>("");
+  const [error, setError] = useState<"" | "reviewExpired" | ReturnType<typeof assistantErrorKey>>("");
   const [pending, setPending] = useState<Resolve | null>(null);
   const [retryingTask, setRetryingTask] = useState<number>();
-  const active = scope && draft;
+  const [nameFocusRequest, requestNameFocus] = useState(0);
+  const active = draft;
   const profile = active?.kind === "bot.create" && !active.created ? edited ?? active.after : undefined;
 
   useEffect(() => {
-    if (!scope) return;
     let mounted = true;
     setLoading(true);
     setLoadFailed(false);
@@ -132,8 +217,11 @@ function ReviewCard({ client, data: row, scope, theme, host, status, locked, loa
   }, [scope, id, loadDrafts, attempt]);
 
   async function resolve(op: Resolve, taskIndex?: number) {
-    if (!scope || !active || loading || loadFailed || error === "reviewExpired") return;
-    if (op === "confirm" && profile && !profile.name.trim()) return setError("incomplete");
+    if (!active || loading || loadFailed || error === "reviewExpired") return;
+    if (op === "confirm" && profile && !profile.name.trim()) {
+      requestNameFocus((count) => count + 1);
+      return;
+    }
     const { botId, agentId } = scope;
     await submit(async () => {
       setPending(op);
@@ -142,12 +230,19 @@ function ReviewCard({ client, data: row, scope, theme, host, status, locked, loa
       try {
         const result = await client.rpc(reviewRpc, op === "retry" ? { botId, agentId, op, id, taskIndex: taskIndex! }
           : op === "confirm" ? { botId, agentId, op, id, selectedTasks, profile } : { botId, agentId, op, id });
-        if (result.error) setError(result.error === "REVIEW_NOT_FOUND" ? "reviewExpired" : assistantErrorKey(result.error));
-        else setDraft(result.drafts.find((item) => item.id === id));
+        if (result.error) {
+          if (result.error === "REVIEW_NOT_FOUND") setAttempt((count) => count + 1);
+          else setError(assistantErrorKey(result.error));
+          return false;
+        }
+        const next = result.drafts.find((item) => item.id === id);
+        setDraft(next);
+        return !next;
       } catch {
         // The server may have applied the operation before the connection dropped.
         setError("failed");
         setAttempt((count) => count + 1);
+        return false;
       } finally {
         setPending(null);
         setRetryingTask(undefined);
@@ -155,26 +250,38 @@ function ReviewCard({ client, data: row, scope, theme, host, status, locked, loa
     });
   }
 
-  const title = active?.kind === "bot.create" && active.created ? t("reviewBotCreated") :
-    active ? t(reviewLabels(active).title) : undefined;
-  return <View ref={card} testID="paseo-bots-review-card" style={{
+  const title = active ? t(reviewLabels(active).title) : undefined;
+  const name = profile?.name.trim() || (active ? reviewObjectName(active) : row?.name);
+  const state = error === "reviewExpired" ? "reviewExpired"
+    : active?.kind === "bot.create" && active.created ? "reviewBotCreated" : "reviewPending";
+  const nameError = nameFocusRequest > 0 && profile && !profile.name.trim() ? t("reviewNameRequired") : undefined;
+  return <View ref={card} testID="paseo-bots-review-card" onLayout={({ nativeEvent }) => {
+    setWidth(nativeEvent.layout.width);
+    if (showDetails.current) {
+      showDetails.current = false;
+      reviewFocus(card.current)?.reveal();
+    }
+  }} style={{
     maxHeight, borderWidth: 1, borderColor: theme.colors.border, borderRadius: 8, backgroundColor: theme.colors.surface1,
   }}>
     <View testID="paseo-bots-review-header" style={{ gap: 4, padding: 12 }} accessibilityLiveRegion="polite">
-      <ModalText theme={theme} strong numberOfLines={2}>{row.name || title || t("reviewOpen")}</ModalText>
-      <ModalText theme={theme} muted size="caption">{[title, error === "reviewExpired" && scope ? t("reviewExpired") : status]
-        .filter(Boolean).join(" · ")}</ModalText>
+      <ModalText theme={theme} strong numberOfLines={2}>{name || t("reviewOpen")}</ModalText>
+      <View style={{ ...wrapRow, justifyContent: "space-between" }}>
+        {title && <ModalText theme={theme} muted size="caption">{title}</ModalText>}
+        <ModalText theme={theme} muted size="caption">{t(state)}</ModalText>
+      </View>
     </View>
-    {scope && <ReviewPanel draft={active} {...{ theme, t, pending, selectedTasks, retryingTask }}
+    <ReviewPanel draft={active} {...{ theme, t, pending, selectedTasks, retryingTask, nameFocusRequest }}
+      compact={width !== undefined && width < 440} onExpand={() => { showDetails.current = true; }}
       loading={loading && !active} disabled={locked || loading || loadFailed || error === "reviewExpired"}
-      changed={row.conflict} error={loadFailed ? t("failed") : error && error !== "reviewExpired" ? t(error) : ""}
-      profileFields={profile && <BotProfileFields {...{ theme, data, profile }} hostId={host.id}
+      changed={scope.conflictId === id || row?.conflict} error={loadFailed ? t("failed") : error && error !== "reviewExpired" ? t(error) : ""}
+      profileFields={profile && <BotProfileFields {...{ theme, data, profile, nameError, nameFocusRequest }} hostId={host.id}
         hostField={<ModalText theme={theme}>{host.label || host.id}</ModalText>}
         pending={locked || loading} onChange={(fields) => setEdited((current) => ({ ...(current ?? profile), ...fields }))} />}
       onResolve={(op) => void resolve(op)}
       onTaskSelection={(index, selected) => setSelectedTasks((current) =>
         selected ? [...new Set([...current, index])] : current.filter((item) => item !== index))}
       onRetryTask={(index) => void resolve("retry", index)}
-      onRetry={loadFailed ? () => setAttempt((count) => count + 1) : undefined} />}
+      onRetry={loadFailed ? () => setAttempt((count) => count + 1) : undefined} />
   </View>;
 }

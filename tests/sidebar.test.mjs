@@ -69,7 +69,8 @@ const stubs = {
     SidebarRow: () => { throw new Error("SidebarRow must render inside a sidebar item"); },
     SidebarSeparator: () => { throw new Error("SidebarSeparator must render inside a sidebar item"); },
   },
-  "react-native": { Platform: { OS: "web" }, View: element("div"), Text: element("span"), ActivityIndicator: element("span"),
+  "react-native": { Platform: { OS: "web" }, useWindowDimensions: () => ({ width: 1440, height: 960 }),
+    View: element("div"), Text: element("span"), ActivityIndicator: element("span"),
     Animated: { View: element("div"), Value: class { interpolate() { return "0deg"; } } },
     Pressable: ({ onPress, ...props }) => {
     pressHandlers.set(props.accessibilityLabel, onPress);
@@ -246,7 +247,7 @@ test("a Bot row requests native chat navigation by agent reference", async () =>
 });
 
 
-test("desktop keeps settings hidden on the selected Bot and touch clients keep it visible", () => {
+test("wide desktop reveals settings on interaction and compact or touch clients keep settings visible", () => {
   const settings = "Ally · settings";
   renderSidebar();
   assert.equal(pressStyles.get(settings).opacity, 0);
@@ -259,7 +260,7 @@ test("desktop keeps settings hidden on the selected Bot and touch clients keep i
     focusedComposers = [];
   }
   renderSidebar({ layout: { compact: true, platform: "web" } });
-  assert.equal(pressStyles.get(settings).opacity, 0);
+  assert.equal(pressStyles.get(settings).opacity, 1);
   for (const platform of ["ios", "android"]) {
     renderSidebar({ layout: { compact: true, platform } });
     assert.equal(pressStyles.get(settings).opacity, 1);

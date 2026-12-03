@@ -1,7 +1,7 @@
 import { createContext, useContext, useId, useState, useSyncExternalStore, type ReactNode, type Ref } from "react";
 import type { PluginHostProps } from "@getpaseo/plugin/client";
 import { Icon, TextInput } from "@getpaseo/plugin/client/ui";
-import { ActivityIndicator, Pressable, Text, View, type PressableStateCallbackType, type TextInput as NativeTextInput } from "react-native";
+import { ActivityIndicator, Platform, Pressable, Text, View, type PressableStateCallbackType, type TextInput as NativeTextInput, type TextInputProps, type TextStyle } from "react-native";
 import type { Bot } from "../shared/bots";
 import type { AssistantData } from "./data";
 import { getUiTypography, subscribeToUiTypography } from "./web";
@@ -137,19 +137,37 @@ export function ActionBar({ leading, children }: { leading?: ReactNode; children
   </View>;
 }
 
-export function ConfirmDelete({ theme, data, title, onCancel, onDelete }: {
+export function ConfirmDelete({ theme, data, title, description, onCancel, onDelete }: {
   theme: Theme; data: Pick<AssistantData, "t" | "error" | "pending">;
-  title?: string; onCancel(): void; onDelete(): void;
+  title?: string; description?: string; onCancel(): void; onDelete(): void;
 }) {
   const { t, error, pending } = data;
   return <View style={{ gap: 16 }}>
     <ModalText theme={theme} strong>{title ?? t("removeItem")}</ModalText>
+    {description && <Muted theme={theme}>{description}</Muted>}
     <Status theme={theme} text={error} />
     <ActionBar>
       <Button theme={theme} outline label={t("cancel")} disabled={pending} onPress={onCancel} />
       <Button theme={theme} label={t("remove")} primary danger busy={pending} onPress={onDelete} />
     </ActionBar>
   </View>;
+}
+
+export function Input({ theme, invalid, ref, style, onFocus, onBlur, ...props }: TextInputProps & {
+  theme: Theme; invalid?: boolean; ref?: Ref<NativeTextInput>;
+}) {
+  const [focused, setFocused] = useState(false);
+  const { colors } = theme;
+  const errorBorder = focused && Platform.OS === "web"
+    ? `color-mix(in srgb, ${colors.statusDanger} 72%, ${colors.foreground})` : colors.statusDanger;
+  const appearance: TextStyle = {
+    borderWidth: 1, borderRadius: 8, backgroundColor: colors.surface0, color: colors.foreground,
+    borderColor: invalid ? errorBorder : focused ? colors.accent : colors.foregroundMuted,
+    ...(Platform.OS === "web" && { outlineWidth: 0, boxShadow: "none" }),
+  };
+  return <TextInput {...props} ref={ref} style={[style, appearance]} aria-invalid={invalid || undefined}
+    onFocus={(event) => { setFocused(true); onFocus?.(event); }}
+    onBlur={(event) => { setFocused(false); onBlur?.(event); }} />;
 }
 
 export function Field({ theme, label, placeholder, value, onChangeText, multiline, code, maxLength,
@@ -166,17 +184,16 @@ export function Field({ theme, label, placeholder, value, onChangeText, multilin
     <View style={{ gap: 8 }}>
       {!hideLabel && <ModalText theme={theme} strong size="caption">{label}</ModalText>}
       <View>
-        <TextInput ref={inputRef} accessibilityLabel={label} value={value} onChangeText={onChangeText} multiline={multiline}
+        <Input theme={theme} invalid={invalid || !!error} ref={inputRef} accessibilityLabel={label} value={value} onChangeText={onChangeText} multiline={multiline}
           autoFocus={autoFocus} editable={editable} keyboardType={keyboardType} inputMode={keyboardType}
           autoComplete={keyboardType === "url" ? "off" : undefined} spellCheck={keyboardType === "url" ? false : undefined}
           onSubmitEditing={onSubmitEditing}
-          aria-invalid={invalid || !!error} aria-describedby={error ? errorId : describedBy} returnKeyType={onSubmitEditing ? "go" : undefined}
+          aria-describedby={error ? errorId : describedBy} returnKeyType={onSubmitEditing ? "go" : undefined}
           placeholder={placeholder} placeholderTextColor={theme.colors.foregroundMuted}
           autoCapitalize={code ? "none" : "sentences"} autoCorrect={!code} textAlignVertical={multiline ? "top" : "center"}
           maxLength={maxLength} style={{
-            borderColor: invalid || error ? theme.colors.statusDanger : theme.colors.border, borderWidth: 1, borderRadius: 8,
             minHeight: multiline ? Math.max(96, Math.ceil(fontSize * 6)) : Math.max(target, 36),
-            paddingHorizontal: 12, paddingStart: icon ? 36 : 12, paddingVertical: 8, color: theme.colors.foreground, backgroundColor: theme.colors.surface0,
+            paddingHorizontal: 12, paddingStart: icon ? 36 : 12, paddingVertical: 8,
             fontFamily, fontSize, lineHeight: Math.ceil(fontSize * 1.5),
           }} />
         {icon && <View pointerEvents="none" aria-hidden style={{ position: "absolute", start: 12, top: 0, bottom: 0, justifyContent: "center" }}>

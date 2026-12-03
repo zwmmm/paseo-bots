@@ -224,3 +224,25 @@ test("new Bot task registration binds before activation, rolls back on failure, 
   assert.deepEqual((await store.get(bot.id)).scheduleIds, ["schedule-2"]);
   assert.equal((await store.get("primary")).scheduleIds, undefined);
 });
+
+test("lists a current run separately from whether the schedule is enabled", async () => {
+  const { editTask } = await import("../server/schedules.ts");
+  const summary = { id: "own", target: { type: "agent", agentId: "a" }, name: "Weekly",
+    cadence: { type: "cron", expression: "0 9 * * 1" }, status: "active", nextRunAt: "2026-12-07T01:00:00Z" };
+  let runs = [{ status: "running" }];
+  const daemon = {
+    scheduleList: async () => ({ schedules: [summary] }),
+    scheduleLogs: async () => ({ runs, error: null }),
+  };
+  const tasks = () => editTask(daemon, { agentIds: ["a"] }, { action: "list" });
+  const [task] = await tasks();
+  assert.equal(task.running, true);
+  assert.equal(task.status, "active");
+  assert.equal(task.nextRunAt, summary.nextRunAt);
+  runs = [{ status: "succeeded" }];
+  assert.equal((await tasks())[0].running, undefined);
+  daemon.scheduleLogs = async () => { throw new Error("Could not load run history"); };
+  const [withoutHistory] = await tasks();
+  assert.equal(withoutHistory.running, undefined);
+  assert.equal(withoutHistory.status, "active");
+});

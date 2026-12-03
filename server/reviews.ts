@@ -145,7 +145,8 @@ export function createReviews(store: ReturnType<typeof createStore>, root: strin
         if (op === "discard") {
           if (input.importRef) await imports?.release(input.importRef);
         } else {
-          const after = profile ?? draft.after;
+          const after = profile ? { ...draft.after, ...profile, ...(profile.memoryEnabled === undefined &&
+            draft.after.memoryEnabled !== undefined && { memoryEnabled: draft.after.memoryEnabled }) } : draft.after;
           const result = await creation.apply(op, selected, after);
           entry.draft = { ...draft, after, created: true, tasks: result.tasks };
           if (result.pending) {

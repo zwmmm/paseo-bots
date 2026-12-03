@@ -1,5 +1,11 @@
 import { Platform } from "react-native";
 
+export function focusFirstControl(container: unknown) {
+  if (Platform.OS !== "web") return;
+  const node = container as { querySelector(selector: string): { focus(): void } | null } | null;
+  node?.querySelector('button:not(:disabled), [role="button"][tabindex="0"], [role="checkbox"][tabindex="0"]')?.focus();
+}
+
 const settingsKey = "@paseo:app-settings";
 type WebTypographyStorage = {
   localStorage?: { getItem(key: string): string | null };

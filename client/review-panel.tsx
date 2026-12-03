@@ -220,7 +220,7 @@ function CreationTask({ task, theme, t, created, selected, busy, onSelect, onRet
     <ModalText theme={theme} muted size="caption">{t("reviewPermissionMode")} · {task.agent?.modeId ?? t("reviewTaskMissing")}</ModalText>
     <View style={{ alignSelf: "flex-start" }}>
       <Button theme={theme} quiet icon={expanded ? "ChevronUp" : "ChevronDown"}
-        label={t(expanded ? "reviewHideDetails" : "reviewShowDetails")} onPress={() => setExpanded(!expanded)} />
+        label={t(expanded ? "reviewHideTaskDetails" : "reviewShowTaskDetails")} onPress={() => setExpanded(!expanded)} />
     </View>
     {expanded && <>
       <Field theme={theme} label={t("taskPrompt")}>
@@ -246,13 +246,15 @@ function CreationTask({ task, theme, t, created, selected, busy, onSelect, onRet
 }
 
 export function ReviewPanel({ draft, theme, t, error, changed, loading, disabled, pending, onResolve, onRetry,
-  selectedTasks, retryingTask, onTaskSelection, onRetryTask, profileFields, compact, nameFocusRequest, onExpand }: {
+  selectedTasks, retryingTask, onTaskSelection, onRetryTask, profileFields, compact, nameFocusRequest, onExpand,
+  memoryEnabled, onMemoryEnabledChange }: {
   draft?: ReviewDraft; theme: Theme; t: TextFor; error: string; changed?: boolean; loading: boolean; disabled: boolean;
   pending: "confirm" | "discard" | "retry" | null;
   selectedTasks: number[]; retryingTask?: number; profileFields?: ReactNode; compact: boolean; nameFocusRequest: number;
   onExpand(): void;
   onTaskSelection(index: number, selected: boolean): void; onRetryTask(index: number): void;
   onResolve(op: "confirm" | "discard"): void; onRetry?(): void;
+  memoryEnabled: boolean; onMemoryEnabledChange(value: boolean): void;
 }) {
   const [expanded, setExpanded] = useState(false);
   useLayoutEffect(() => {
@@ -264,7 +266,7 @@ export function ReviewPanel({ draft, theme, t, error, changed, loading, disabled
   const failures = tasks?.flatMap(({ state }, index) => state === "failed" ? [index] : []) ?? [];
   const retryIndex = failures.length === 1 ? failures[0] : undefined;
   const retryTask = retryIndex === undefined ? undefined : tasks?.[retryIndex];
-  const showBody = expanded || (draft?.kind === "bot.create" && Boolean(draft.tasks?.length)) || draft?.kind === "task.change" || draft?.kind === "hub.binding";
+  const showBody = expanded || draft?.kind === "bot.create" || draft?.kind === "task.change" || draft?.kind === "hub.binding";
   const task = draft?.kind === "task.change" ? draft.after ?? draft.before : undefined;
   const timing = task && [task.everyMs === undefined ? task.cron :
     t("reviewInterval", { seconds: task.everyMs / 1000 }), task.timezone].filter(Boolean).join(" · ");
@@ -280,7 +282,9 @@ export function ReviewPanel({ draft, theme, t, error, changed, loading, disabled
     ...(Platform.OS === "web" && { overscrollBehaviorY: "contain" as const }),
   };
   const details = draft && !created && <Button theme={theme} quiet icon={expanded ? "ChevronUp" : "ChevronDown"}
-    label={t(expanded ? "reviewHideDetails" : "reviewShowDetails")} onPress={() => {
+    label={t(draft.kind === "bot.create"
+      ? expanded ? "reviewHideBotDetails" : "reviewShowBotDetails"
+      : expanded ? "reviewHideDetails" : "reviewShowDetails")} onPress={() => {
       if (!expanded) onExpand();
       setExpanded(!expanded);
     }} />;
@@ -298,6 +302,12 @@ export function ReviewPanel({ draft, theme, t, error, changed, loading, disabled
       style={bodyStyle}
       contentContainerStyle={{ paddingHorizontal: 12, paddingBottom: 8, gap: 16 }}>
       {draft.kind === "bot.create" && <>
+        {!created && <SettingsSwitch label={t("memoryEnabled")} value={memoryEnabled}
+          disabled={disabled} onValueChange={onMemoryEnabledChange} />}
+        {!created && !expanded && !!draft.skills?.length && <Field theme={theme}
+          label={t("reviewPrivateSkills", { count: draft.skills.length })}>
+          {draft.skills.map(({ id }) => <ModalText key={id} theme={theme}>{id}</ModalText>)}
+        </Field>}
         {expanded && !created && profileFields}
         {expanded && !created && !!draft.skills?.length && <Field theme={theme} label={t("skills")}>
           {draft.skills.map((skill) => <CreationSkill key={skill.id} {...{ skill, theme, t }} />)}

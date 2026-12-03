@@ -1,21 +1,40 @@
-import { useMemo, useState } from "react";
-import { TextInput } from "@getpaseo/plugin/client/ui";
-import { View, type GestureResponderEvent } from "react-native";
+import { useId, useImperativeHandle, useLayoutEffect, useMemo, useRef, useState, type Ref } from "react";
+import { View, type GestureResponderEvent, type TextInput } from "react-native";
 import { toHex, toHsv, type Hsv } from "./colors";
-import { row, useUiMetrics, type Theme } from "./ui";
+import { Input, Status, row, useUiMetrics, type Theme } from "./ui";
 
 const columns = Array.from({ length: 24 }, (_, index) => index / 23);
 const rows = Array.from({ length: 12 }, (_, index) => index / 11);
 const takeGesture = () => true;
 const clamp = (value: number) => Math.max(0, Math.min(1, value));
+const validHex = /^#[0-9A-F]{6}$/i;
 
-export function ColorPicker({ theme, color, onChange, labels }: {
+export type ColorValidation = { validate(): boolean };
+
+export function ColorPicker({ theme, color, onChange, labels, validationRef }: {
   theme: Theme; color: string; onChange(color: string): void;
-  labels: { field: string; hue: string; hex: string };
+  labels: { field: string; hue: string; hex: string; invalidHex: string };
+  validationRef?: Ref<ColorValidation>;
 }) {
   const { fontFamily, fontSize, target } = useUiMetrics();
   const [hsv, setHsv] = useState(() => toHsv(color));
   const [hex, setHex] = useState(color);
+  const [touched, setTouched] = useState(false);
+  const [focusRequest, requestFocus] = useState(0);
+  const hexInput = useRef<TextInput>(null);
+  const errorId = useId();
+  const invalid = touched && !validHex.test(hex);
+  useLayoutEffect(() => {
+    if (focusRequest) hexInput.current?.focus();
+  }, [focusRequest]);
+  useImperativeHandle(validationRef, () => ({
+    validate() {
+      if (validHex.test(hex)) return true;
+      setTouched(true);
+      requestFocus((request) => request + 1);
+      return false;
+    },
+  }), [hex]);
   const [fieldWidth, setFieldWidth] = useState(0);
   const [hueWidth, setHueWidth] = useState(0);
   const cells = useMemo(() => rows.map((y) => columns.map((saturation) =>
@@ -65,19 +84,19 @@ export function ColorPicker({ theme, color, onChange, labels }: {
         <View pointerEvents="none" style={{ ...marker, left: hsv.hue / 360 * hueWidth, top: target / 2,
           backgroundColor: toHex({ hue: hsv.hue, saturation: 1, value: 1 }) }} />
       </View>
-      <TextInput accessibilityLabel={labels.hex} value={hex} maxLength={7}
-        onBlur={() => setHex(color)} autoCorrect={false} autoCapitalize="characters"
+      <Input ref={hexInput} theme={theme} invalid={invalid} accessibilityLabel={labels.hex} value={hex} maxLength={7}
+        aria-describedby={invalid ? errorId : undefined} onBlur={() => setTouched(true)}
+        autoCorrect={false} autoCapitalize="characters"
         onChangeText={(text) => {
-          const next = text.toUpperCase();
-          setHex(next);
-          if (/^#[0-9A-F]{6}$/.test(next)) {
-            setHsv(toHsv(next));
-            onChange(next);
+          setHex(text);
+          if (validHex.test(text)) {
+            setHsv(toHsv(text));
+            onChange(text.toUpperCase());
           }
         }}
-        style={{ width: Math.max(88, fontSize * 6), height: target, textAlign: "center", color: colors.foreground,
-          backgroundColor: colors.surface0, borderWidth: 1, borderColor: colors.border,
-          borderRadius: 8, fontFamily, fontSize, fontVariant: ["tabular-nums"] }} />
+        style={{ width: Math.max(88, fontSize * 6), height: target, textAlign: "center",
+          fontFamily, fontSize, fontVariant: ["tabular-nums"] }} />
     </View>
+    {invalid && <View nativeID={errorId}><Status theme={theme} text={labels.invalidHex} /></View>}
   </View>;
 }

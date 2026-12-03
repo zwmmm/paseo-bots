@@ -1,14 +1,15 @@
-import { useMemo, useState } from "react";
+import { useMemo, useRef, useState } from "react";
 import { useQuery, type UseQueryResult } from "@tanstack/react-query";
-import { Icon, SettingsCard, SettingsSelect, SettingsSwitch, TextInput } from "@getpaseo/plugin/client/ui";
-import { Linking, Pressable, View } from "react-native";
+import { Icon, SettingsCard, SettingsSelect, SettingsSwitch } from "@getpaseo/plugin/client/ui";
+import { Linking, Pressable, View, type TextInput } from "react-native";
 import { MEMORY_CATEGORIES, scheduleAgentDefaults, skillId, type BotAgentConfig, type Memory, type MemoryCategory, type Skill, type Task } from "../shared/bots";
 import { assistantErrorKey, type AssistantData, type AssistantResult } from "./data";
 import { categoryMessageKey, countMemoryFilters, filterMemories, isMemoryExpired, MEMORY_FILTER_ORDER, parseTagInput, type MemoryFilter } from "./memory-filter";
 import { HubReviewDetails } from "./review-panel";
 import { useScheduleAgent } from "./schedule-agent";
 import { parseTiming, repeatOptions, toCron, type Repeat, type ScheduleTiming } from "./schedule-timing";
-import { ActionBar, Button, ConfirmDelete, Field, ModalLoading, ModalState, ModalText, Muted, Status, row, wrapRow, useUiMetrics, type Theme } from "./ui";
+import { ActionBar, Button, ConfirmDelete, Field, Input, ModalLoading, ModalState, ModalText, Muted, Status, row, wrapRow, useUiMetrics, type Theme } from "./ui";
+import { focusFirstControl } from "./web";
 
 type Props = { theme: Theme; id: string; data: AssistantData };
 type Tab = "memory" | "skills" | "tasks";
@@ -103,8 +104,8 @@ export function Collection({ theme, id, data, locale, tab, details, hostId }: Pr
     ].filter(Boolean).join(" · ");
     const status = item.status === "active" || item.status === "paused" || item.status === "completed"
       ? t(item.status === "completed" ? "finished" : item.status) : item.status;
-    return { title: item.name || item.prompt, body: cadence, pinned: false, meta: [status,
-      item.nextRunAt && displayDate(item.nextRunAt, locale, item.timezone)].filter(Boolean).join(" · ") };
+    return { title: item.name || item.prompt, body: cadence, pinned: false, meta: [status, item.running && t("botRunning"),
+      item.nextRunAt && t("scheduleNextRun", { time: displayDate(item.nextRunAt, locale, item.timezone) })].filter(Boolean).join(" · ") };
   }
 
   const actions = <>
@@ -136,12 +137,11 @@ export function Collection({ theme, id, data, locale, tab, details, hostId }: Pr
     {hasAny ? <>
       <View style={{ ...wrapRow, justifyContent: "space-between", alignItems: "center" }}>
         {tab === "memory" && <View style={{ flex: 1, minWidth: 180 }}>
-          <TextInput accessibilityLabel={t("memSearchPlaceholder")} value={memQuery} onChangeText={setMemQuery}
+          <Input theme={theme} accessibilityLabel={t("memSearchPlaceholder")} value={memQuery} onChangeText={setMemQuery}
             placeholder={t("memSearchPlaceholder")} placeholderTextColor={theme.colors.foregroundMuted}
             style={{
-              borderColor: theme.colors.border, borderWidth: 1, borderRadius: 8,
               minHeight: Math.max(target, 34), paddingHorizontal: 12, paddingVertical: 6,
-              color: theme.colors.foreground, backgroundColor: theme.colors.surface0, fontFamily, fontSize,
+              fontFamily, fontSize,
             }} />
         </View>}
         <View style={{ ...wrapRow, justifyContent: "flex-end", marginLeft: "auto" }}>{actions}</View>
@@ -547,8 +547,12 @@ function TaskEditor({ theme, id, data, item, defaults, hostId, days, onClose, on
   const [deleting, setDeleting] = useState(false);
   const legacy = Boolean(item && !item.agent);
   const [independent, setIndependent] = useState(!legacy);
-  const { configuration, fields: agentFields, needsMode } = useScheduleAgent(item?.agent, scheduleAgentDefaults(defaults),
-    independent, data, theme, id, hostId);
+  const [attempted, setAttempted] = useState(false);
+  const promptInput = useRef<TextInput>(null);
+  const timingInput = useRef<TextInput>(null);
+  const daysInput = useRef<View>(null);
+  const { configuration, fields: agentFields, focusPermissions } = useScheduleAgent(item?.agent, scheduleAgentDefaults(defaults),
+    independent, data, theme, id, hostId, attempted);
   const { t, change, pending } = data;
   const { target } = useUiMetrics();
   const timezone = item?.timezone ?? (Intl.DateTimeFormat().resolvedOptions().timeZone || "UTC");
@@ -560,12 +564,18 @@ function TaskEditor({ theme, id, data, item, defaults, hostId, days, onClose, on
     : repeat === "repeatWeekly" || repeat === "repeatMonthly" ? { repeat, time, days: selectedDays }
     : { repeat, time };
   const cron = toCron(timing);
+  const missingDays = showDays && !selectedDays.length;
+  const timingError = attempted && !cron ? t(missingDays ? "selectScheduleDay" : repeat === "customCron" ? "invalidCron" : "invalidTime") : undefined;
 
   async function save() {
-    if (!prompt.trim()) return data.setError(t("incomplete"));
-    if (independent && !configuration) return data.setError(t(needsMode ? "selectSchedulePermissions" : "scheduleAgentUnavailable"));
-    if (!cron) return data.setError(t(repeat === "customCron" ? "invalidCron"
-      : showDays && !selectedDays.length ? "selectScheduleDay" : "invalidTime"));
+    setAttempted(true);
+    if (!prompt.trim()) return promptInput.current?.focus();
+    if (!cron) {
+      if (missingDays) focusFirstControl(daysInput.current);
+      else timingInput.current?.focus();
+      return;
+    }
+    if (independent && !configuration) return focusPermissions();
     const result = await change({ op: "tasks", id, change: { action: "save", id: item?.id, name: name.trim() || undefined,
       prompt, cron, timezone, agent: configuration } });
     if (result) onClose();
@@ -579,7 +589,8 @@ function TaskEditor({ theme, id, data, item, defaults, hostId, days, onClose, on
   if (deleting) return <ConfirmDelete {...{ theme, data }} onCancel={() => setDeleting(false)} onDelete={() => void action("delete")} />;
   return <View style={{ gap: 24 }}>
     <View style={{ gap: 16 }}>
-      <Field {...{ theme }} label={t("taskPrompt")} placeholder={t("taskPromptPlaceholder")} value={prompt} onChangeText={setPrompt} multiline maxLength={32_000} />
+      <Field {...{ theme }} label={t("taskPrompt")} placeholder={t("taskPromptPlaceholder")} value={prompt} onChangeText={setPrompt}
+        inputRef={promptInput} error={attempted && !prompt.trim() ? t("taskPromptRequired") : undefined} multiline maxLength={32_000} />
       <Field {...{ theme }} label={t("taskName")} placeholder={t("taskNamePlaceholder")} value={name} onChangeText={setName} maxLength={80} />
     </View>
     <View style={{ gap: 16 }}>
@@ -592,7 +603,7 @@ function TaskEditor({ theme, id, data, item, defaults, hostId, days, onClose, on
             setRepeat(value);
           }} />
       </SettingsCard>
-      {showDays && <View style={{ gap: 8 }}>
+      {showDays && <View ref={daysInput} style={{ gap: 8 }}>
         <ModalText theme={theme} strong size="caption">{t(monthly ? "monthDates" : "weekday")}</ModalText>
         <View style={{ ...wrapRow, gap: 4 }}>{(monthly ? monthDates : days).map((label, index) => {
           const day = monthly ? index + 1 : index;
@@ -609,11 +620,14 @@ function TaskEditor({ theme, id, data, item, defaults, hostId, days, onClose, on
             <ModalText theme={theme} strong={selected}>{label}</ModalText>
           </Pressable>;
         })}</View>
+        {missingDays && <Status theme={theme} text={timingError} />}
         {monthly && dates.some((date) => date > 28) && <Muted theme={theme}>{t("missingMonthDates")}</Muted>}
       </View>}
       {repeat === "customCron"
-        ? <Field {...{ theme }} label={t("cadence")} placeholder="0 9 * * 1-5" value={expression} onChangeText={setExpression} code maxLength={100} />
-        : <Field {...{ theme }} label={t("time")} placeholder="09:00" value={time} onChangeText={setTime} code maxLength={5} />}
+        ? <Field {...{ theme }} label={t("cadence")} placeholder="0 9 * * 1-5" value={expression} onChangeText={setExpression}
+          inputRef={timingInput} error={timingError} code maxLength={100} />
+        : <Field {...{ theme }} label={t("time")} placeholder="09:00" value={time} onChangeText={setTime}
+          inputRef={timingInput} error={missingDays ? undefined : timingError} code maxLength={5} />}
       <Muted {...{ theme }}>{timezone}</Muted>
     </View>
     {legacy && <SettingsCard>

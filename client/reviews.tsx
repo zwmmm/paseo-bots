@@ -4,6 +4,7 @@ import { type PluginClientContext, type PluginButtonRegistration, type PluginTim
 import { QueryClientProvider, type QueryClient } from "@tanstack/react-query";
 import { reviewChanges, reviewRpc, type Profile, type ReviewDraft, type ReviewRow, type ReviewScope } from "../shared/bots";
 import { BotProfileFields } from "./bot-profile-fields";
+import type { ColorValidation } from "./color-picker";
 import { assistantErrorKey, useAssistantData } from "./data";
 import { ReviewPanel, reviewLabels, reviewObjectName } from "./review-panel";
 import { messages } from "./strings";
@@ -13,12 +14,13 @@ import { observeChatViewport, reviewFocus } from "./web";
 type Resolve = "confirm" | "discard" | "retry";
 type RowProps = PluginTimelineItemProps<ReviewRow>;
 const rowLabels = {
-  confirmed: "reviewConfirmed", queued: "reviewQueued", discarded: "reviewDiscarded", replaced: "reviewReplaced",
+  pending: "reviewExpired", confirmed: "reviewConfirmed", queued: "reviewQueued", discarded: "reviewDiscarded", replaced: "reviewReplaced",
 } as const;
 
 export function installReviews(client: PluginClientContext, cache: QueryClient) {
   let scopes: Map<string, ReviewScope> | null = null;
   const anchors = new Map<string, View>();
+  const resolvedAnchors = new Map<string, ReviewRow>();
   const pills = new Map<string, PluginButtonRegistration<ReturnType<typeof messages.message>>>();
   const revealing = new Set<string>();
   const submitting = new Map<string, ReviewScope>();
@@ -29,6 +31,11 @@ export function installReviews(client: PluginClientContext, cache: QueryClient) 
     return () => { listeners.delete(listener); };
   };
   const getScopes = () => scopes;
+
+  function acceptReceipt(anchor: ReviewRow) {
+    resolvedAnchors.set(anchor.id, anchor);
+    emit();
+  }
 
   function emit() {
     for (const listener of listeners) listener();
@@ -106,18 +113,25 @@ export function installReviews(client: PluginClientContext, cache: QueryClient) 
     const scope = useSyncExternalStore(subscribe, () => submitting.get(agentId) ?? scopes?.get(agentId));
     const ready = useSyncExternalStore(subscribe, () => scopes !== null);
     const locked = useSyncExternalStore(subscribe, () => submitting.has(agentId));
+    const resolved = useSyncExternalStore(subscribe, () => resolvedAnchors.get(data.id));
     const isAnchor = scope?.anchorId === data.id;
     const available = data.state === "pending" && scope?.draftIds.includes(data.id);
-    const status = data.state === "pending" ? "reviewExpired"
-      : data.state === "confirmed" && data.hubAction ? (data.hubAction === "bind" ? "hubBound" : "hubUnbound")
-      : data.state === "anchor" ? undefined : rowLabels[data.state];
-    const receipt = data.state !== "anchor" && (data.state !== "pending" || (ready && !available && !isAnchor));
-    if (!isAnchor && !receipt) return null;
+    const receipt = !data.anchorId && data.state !== "anchor" && (data.state !== "pending" || (ready && !available && !isAnchor));
+    const savedGroup = data.receipts;
+    const localGroup = resolved?.receipts;
+    const group = (localGroup?.length ?? 0) > (savedGroup?.length ?? 0) ? localGroup : savedGroup;
+    if (!isAnchor && !receipt && !group?.length) return null;
     return <UiMetrics compact={layout.compact || layout.platform !== "web"}>
-      {receipt && status && <View testID="paseo-bots-review-receipt" style={{ ...wrapRow, paddingVertical: 4 }} accessibilityLiveRegion="polite">
-        <ModalText theme={theme} size="caption" strong>{data.name}</ModalText>
-        <ModalText theme={theme} size="caption" muted>{t(status)}</ModalText>
-      </View>}
+      {(group ?? (receipt ? [data] : [])).map((item) => {
+        if (item.state === "anchor") return null;
+        const label = item.created ? "reviewCreated"
+          : item.hubAction && item.state === "confirmed" ? (item.hubAction === "bind" ? "hubBound" : "hubUnbound")
+          : rowLabels[item.state];
+        return <View key={item.id} testID="paseo-bots-review-receipt" style={{ ...wrapRow, paddingVertical: 4 }} accessibilityLiveRegion="polite">
+          <ModalText theme={theme} size="caption" strong>{item.name}</ModalText>
+          <ModalText theme={theme} size="caption" muted>{t(label)}</ModalText>
+        </View>;
+      })}
       {isAnchor && <Slot {...{ scope, theme, host, locked }} row={data} />}
     </UiMetrics>;
   }
@@ -149,7 +163,7 @@ export function installReviews(client: PluginClientContext, cache: QueryClient) 
       onFocus={() => { lastFocus.current = reviewFocus(anchor.current); }}
       onBlur={() => { lastFocus.current = undefined; }}>
       <QueryClientProvider client={cache}>
-        <ReviewCard key={draftId} {...{ theme, host, scope, locked, client, loadDrafts }}
+        <ReviewCard key={draftId} {...{ theme, host, scope, locked, client, loadDrafts, acceptReceipt }}
           id={draftId} row={draftId === row?.id ? row : undefined}
           submit={(run) => {
             const focus = reviewFocus(anchor.current);
@@ -166,17 +180,19 @@ export function installReviews(client: PluginClientContext, cache: QueryClient) 
     for (const pill of pills.values()) pill.remove();
     pills.clear();
     anchors.clear();
+    resolvedAnchors.clear();
     scopes = null;
     submitting.clear();
     listeners.clear();
   } };
 }
 
-function ReviewCard({ client, id, row, scope, theme, host, locked, loadDrafts, submit }: {
+function ReviewCard({ client, id, row, scope, theme, host, locked, loadDrafts, submit, acceptReceipt }: {
   client: PluginClientContext; id: string; row?: ReviewRow; scope: ReviewScope; theme: Theme; host: RowProps["host"];
   locked: boolean;
   loadDrafts(scope: ReviewScope): Promise<{ drafts: ReviewDraft[]; error?: string }>;
   submit(run: () => Promise<boolean>): Promise<void>;
+  acceptReceipt(anchor: ReviewRow): void;
 }) {
   const data = useAssistantData();
   const { t } = data;
@@ -197,6 +213,7 @@ function ReviewCard({ client, id, row, scope, theme, host, locked, loadDrafts, s
   const [pending, setPending] = useState<Resolve | null>(null);
   const [retryingTask, setRetryingTask] = useState<number>();
   const [nameFocusRequest, requestNameFocus] = useState(0);
+  const colorValidation = useRef<ColorValidation>(null);
   const active = draft;
   const profile = active?.kind === "bot.create" && !active.created ? edited ?? active.after : undefined;
 
@@ -222,6 +239,7 @@ function ReviewCard({ client, id, row, scope, theme, host, locked, loadDrafts, s
       requestNameFocus((count) => count + 1);
       return;
     }
+    if (op === "confirm" && colorValidation.current?.validate() === false) return;
     const { botId, agentId } = scope;
     await submit(async () => {
       setPending(op);
@@ -236,6 +254,7 @@ function ReviewCard({ client, id, row, scope, theme, host, locked, loadDrafts, s
           return false;
         }
         const next = result.drafts.find((item) => item.id === id);
+        if (result.anchor) acceptReceipt(result.anchor);
         setDraft(next);
         return !next;
       } catch {
@@ -272,10 +291,14 @@ function ReviewCard({ client, id, row, scope, theme, host, locked, loadDrafts, s
       </View>
     </View>
     <ReviewPanel draft={active} {...{ theme, t, pending, selectedTasks, retryingTask, nameFocusRequest }}
+      memoryEnabled={profile?.memoryEnabled ?? true}
+      onMemoryEnabledChange={(memoryEnabled) => {
+        if (profile) setEdited((current) => ({ ...(current ?? profile), memoryEnabled }));
+      }}
       compact={width !== undefined && width < 440} onExpand={() => { showDetails.current = true; }}
       loading={loading && !active} disabled={locked || loading || loadFailed || error === "reviewExpired"}
       changed={scope.conflictId === id || row?.conflict} error={loadFailed ? t("failed") : error && error !== "reviewExpired" ? t(error) : ""}
-      profileFields={profile && <BotProfileFields {...{ theme, data, profile, nameError, nameFocusRequest }} hostId={host.id}
+      profileFields={profile && <BotProfileFields {...{ theme, data, profile, nameError, nameFocusRequest, colorValidation }} hostId={host.id}
         hostField={<ModalText theme={theme}>{host.label || host.id}</ModalText>}
         pending={locked || loading} onChange={(fields) => setEdited((current) => ({ ...(current ?? profile), ...fields }))} />}
       onResolve={(op) => void resolve(op)}

@@ -36,7 +36,7 @@ export const profile = z.object({
   name, role: role.optional(), portrait: portrait.optional(), color: color.optional(), memoryEnabled: z.boolean().optional(),
   delegationNote: delegationNote.optional(), agentConfig: botAgentConfig.nullable().optional(),
 });
-const profileResult = profile.omit({ memoryEnabled: true }).extend({ role, portrait, color });
+const profileResult = profile.extend({ role, portrait, color });
 export type Profile = z.infer<typeof profileResult>;
 const agentRef = z.object({ kind: z.literal("agent"), id, key: z.string(), hostId: id });
 export const MEMORY_CATEGORIES = ["preferences", "facts", "events", "experience", "rules"] as const;
@@ -102,6 +102,7 @@ export const SCHEDULE_RESULT_KIND = "bot-schedule-result";
 const task = z.object({
   id, name: z.string().nullable(), prompt: z.string(), cron: z.string(),
   timezone: z.string(), everyMs: z.number().optional(), status: z.string(), nextRunAt: z.string().nullable(), agent: taskAgent.optional(),
+  running: z.literal(true).optional(),
 });
 export const skillAction = z.discriminatedUnion("action", [
   z.object({ action: z.literal("list") }),
@@ -238,7 +239,8 @@ const newBotTask = z.object({
   cron: z.string().trim().min(1).max(100).optional(), timezone: z.string().trim().min(1).max(100).optional(),
   agent: taskAgent.optional(),
 });
-export const botCreate = profile.omit({ memoryEnabled: true }).extend({
+export const botCreate = profile.extend({
+  memoryEnabled: z.boolean().optional().describe("Whether this Bot can use saved memories across conversations. Set false if the user explicitly asks to use only the current conversation. Omit to keep the default enabled."),
   replace: id.optional(), importRef: z.uuid().optional(),
   skills: z.array(newBotSkill).max(200).optional(), tasks: z.array(newBotTask).max(100).optional(),
 });
@@ -306,7 +308,7 @@ export const assistantChanges = defineSubscription({
   name: "assistant-changes", input: z.object({}),
   event: z.object({ changed: z.literal(true), target: changeTarget }),
 });
-const reviewedTask = task.omit({ id: true, nextRunAt: true });
+const reviewedTask = task.omit({ id: true, nextRunAt: true, running: true });
 const skillManagementReview = z.object({
   kind: z.literal("skill.manage"),
   action: z.enum(["enable", "disable", "restore", "delete", "import"]),
@@ -335,9 +337,14 @@ const reviewDraft = z.object({ id }).and(z.discriminatedUnion("kind", [
   z.object({ kind: z.literal("skill.edit"), skill: skillId, owner: name, before: z.string(), after: z.string() }),
   skillManagementReview, taskChangeReview, hubBindingPreview,
 ]));
-export const reviewRow = z.object({
-  id, name: z.string(), state: z.enum(["pending", "confirmed", "queued", "discarded", "replaced", "anchor"]), conflict: z.boolean().optional(),
+const reviewReceipt = z.object({
+  id, name: z.string(), state: z.enum(["confirmed", "queued", "discarded", "replaced"]),
+  created: z.literal(true).optional(),
   hubAction: z.enum(["bind", "unbind"]).optional(),
+});
+export const reviewRow = reviewReceipt.extend({
+  state: z.enum(["pending", "confirmed", "queued", "discarded", "replaced", "anchor"]),
+  conflict: z.boolean().optional(), anchorId: id.optional(), receipts: z.array(reviewReceipt).optional(),
 });
 export const REVIEW_KIND = "bot-change-review";
 export const reviewRpc = defineRpc({
@@ -353,6 +360,7 @@ export const reviewRpc = defineRpc({
   output: z.object({
     drafts: z.array(reviewDraft),
     replacementId: id.optional(),
+    anchor: reviewRow.optional(),
     error: z.string().optional(),
   }),
 });
@@ -367,6 +375,7 @@ export const reviewChanges = defineSubscription({
 export type ReviewScope = z.infer<typeof reviewScope>;
 export type ReviewDraft = z.infer<typeof reviewDraft>;
 export type ReviewRow = z.infer<typeof reviewRow>;
+export type ReviewReceipt = z.infer<typeof reviewReceipt>;
 export type Bot = z.infer<typeof bot>;
 export type Memory = z.infer<typeof memory>;
 export type Skill = z.infer<typeof skill>;

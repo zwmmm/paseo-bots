@@ -26,4 +26,5 @@ test("requires a valid time, selected days, and a five-field custom Cron", () =>
   assert.equal(toCron({ repeat: "repeatWeekly", time: "09:00", days: [] }), null);
   assert.equal(toCron({ repeat: "repeatMonthly", time: "09:00", days: [0] }), null);
   assert.equal(toCron({ repeat: "customCron", expression: "0 9 * *" }), null);
+  assert.equal(toCron({ repeat: "customCron", expression: "99 99 * * *" }), null);
 });

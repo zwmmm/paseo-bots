@@ -166,3 +166,36 @@ test("queued reviews preserve their order through replacement and block out-of-o
   await reviews.resolve("primary", "agent-one", second.id, "discard");
   assert.deepEqual(reviews.list("primary", "agent-one").map(({ id }) => id), [third.id]);
 });
+
+test("chat creation carries the optional memory setting through review and saves the final choice", async (t) => {
+  const { botCreate, reviewRpc } = await import("../shared/bots.ts");
+  const { createStore } = await import("../server/store.ts");
+  const { createReviews } = await import("../server/reviews.ts");
+  const { mkdtemp, rm } = await import("node:fs/promises");
+  const { tmpdir } = await import("node:os");
+  const { join } = await import("node:path");
+  const root = await mkdtemp(join(tmpdir(), "bot-review-memory-"));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const store = createStore(root, false);
+  const reviews = createReviews(store, root);
+  const owner = await store.create({ name: "Owner" });
+  for (const { name, memoryEnabled, override, expected, discard } of [
+    { name: "Off", memoryEnabled: false, expected: false },
+    { name: "On", memoryEnabled: false, override: true, expected: true },
+    { name: "Explicit on", memoryEnabled: true, expected: true },
+    { name: "Default", expected: true },
+    { name: "Discarded", memoryEnabled: false, discard: true },
+  ]) {
+    const profile = botCreate.parse({ name, memoryEnabled });
+    const proposed = await reviews.propose(owner.id, "session", { kind: "bot.create", profile });
+    const [draft] = reviewRpc.output.parse({ drafts: [proposed] }).drafts;
+    assert.equal(draft.after.memoryEnabled, memoryEnabled);
+    const input = reviewRpc.input.parse({ botId: owner.id, agentId: "session", id: draft.id,
+      op: discard ? "discard" : "confirm", ...(override !== undefined && { profile: { ...draft.after, memoryEnabled: override } }) });
+    await reviews.resolve(owner.id, "session", draft.id, input.op, [], input.profile);
+    const created = (await store.list()).find((bot) => bot.name === name);
+    if (discard) assert.equal(created, undefined);
+    else assert.equal(created.memoryEnabled, expected);
+  }
+  assert.equal((await store.get(owner.id)).memoryEnabled, true);
+});

@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useRef, useState } from "react";
 import { SettingsCard, SettingsSelect } from "@getpaseo/plugin/client/ui";
 import { View } from "react-native";
 import { agentChoices, modelThinking, providerLabel, useAgentOptions, useAgentProviders } from "./agent-options";
@@ -6,6 +6,7 @@ import type { Task, TaskAgent } from "../shared/bots";
 import { isUnattendedMode } from "../shared/task-permissions";
 import type { AssistantData } from "./data";
 import { ActionBar, Button, ModalText, Muted, Status, type Theme } from "./ui";
+import { focusFirstControl } from "./web";
 
 export function SchedulePermissionSettings({ task, agent, id, hostId, data, theme, onClose }: {
   task: Task; agent: TaskAgent; id: string; hostId: string; data: AssistantData; theme: Theme; onClose(): void;
@@ -42,7 +43,7 @@ export function SchedulePermissionSettings({ task, agent, id, hostId, data, them
 }
 
 export function useScheduleAgent(initial: TaskAgent | undefined, defaults: TaskAgent | undefined, enabled: boolean,
-  data: AssistantData, theme: Theme, id: string, hostId?: string) {
+  data: AssistantData, theme: Theme, id: string, hostId: string | undefined, attempted: boolean) {
   const { t, pending } = data;
   const [choice, setChoice] = useState<Partial<TaskAgent>>(initial ? { ...initial, modeId: initial.modeId ?? "" } : defaults ?? {});
   const providers = useAgentProviders(data, enabled, hostId, id);
@@ -53,6 +54,7 @@ export function useScheduleAgent(initial: TaskAgent | undefined, defaults: TaskA
   const modes = options.data?.modes ?? [];
   const modeId = choice.modeId ?? "";
   const selectedMode = modes.find(({ id }) => id === modeId);
+  const permissions = useRef<View>(null);
   const keepingSavedMode = initial && provider === initial.provider && choice.modeId === (initial.modeId ?? "");
   const modeOptions = agentChoices(modes);
   if (!selectedMode) {
@@ -63,6 +65,7 @@ export function useScheduleAgent(initial: TaskAgent | undefined, defaults: TaskA
   const configuration = providers.isSuccess && options.isSuccess && (selectedMode || keepingSavedMode) && providerOptions.some((item) => item.value === provider)
     ? { provider, model: choice.model || undefined, modeId: modeId || undefined,
       thinkingOptionId: choice.thinkingOptionId || undefined } : undefined;
+  const permissionError = attempted && modes.length > 0 && !selectedMode && !keepingSavedMode;
 
   const fields = !enabled ? null : providers.isError || options.isError ? <View style={{ gap: 8, alignItems: "flex-start" }}>
     <Muted theme={theme}>{t("scheduleAgentUnavailable")}</Muted>
@@ -79,16 +82,19 @@ export function useScheduleAgent(initial: TaskAgent | undefined, defaults: TaskA
       {thinking.length > 0 && <SettingsSelect label={t("scheduleThinking")} value={choice.thinkingOptionId ?? ""} disabled={pending}
         options={[defaultOption, ...agentChoices(thinking)]}
         onValueChange={(thinkingOptionId) => setChoice((current) => ({ ...current, thinkingOptionId }))} />}
-      <SettingsSelect label={t("schedulePermissions")} value={modeId} options={modeOptions}
-        hint={selectedMode?.description} disabled={pending || !modes.length}
-        onValueChange={(modeId) => {
-          if (modeId) setChoice((current) => ({ ...current, modeId }));
-        }} />
+      <View ref={permissions}>
+        <SettingsSelect label={t("schedulePermissions")} value={modeId} options={modeOptions}
+          error={permissionError ? t("selectSchedulePermissions") : undefined}
+          hint={selectedMode?.description} disabled={pending || !modes.length}
+          onValueChange={(modeId) => {
+            if (modeId) setChoice((current) => ({ ...current, modeId }));
+          }} />
+      </View>
     </SettingsCard>
     {configuration ? <Muted theme={theme}>{t(isUnattendedMode(modeId) ? "scheduleUnattended" : "schedulePermissionHint")}</Muted>
       : (options.isLoading || providers.isPending || !modes.length) && <Muted theme={theme}>
         {t(options.isLoading || providers.isPending ? "loading" : "scheduleAgentUnavailable")}
       </Muted>}
   </View>;
-  return { configuration, fields, needsMode: options.isSuccess && modes.length > 0 && !selectedMode && !keepingSavedMode };
+  return { configuration, fields, focusPermissions: () => focusFirstControl(permissions.current) };
 }

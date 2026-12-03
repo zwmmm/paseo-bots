@@ -1,9 +1,9 @@
-import { useLayoutEffect, useRef, useState, type ReactNode } from "react";
+import { useLayoutEffect, useRef, useState, type ReactNode, type Ref } from "react";
 import { Icon, ScrollView } from "@getpaseo/plugin/client/ui";
 import { Pressable, View, type TextInput } from "react-native";
 import { portraitChoices, type Profile } from "../shared/bots";
 import { BotAgentSettings } from "./bot-agent-settings";
-import { ColorPicker } from "./color-picker";
+import { ColorPicker, type ColorValidation } from "./color-picker";
 import type { AssistantData } from "./data";
 import { Button, Field, ModalText, Portrait, wrapRow, useUiMetrics, type Theme } from "./ui";
 
@@ -13,9 +13,11 @@ const colors = [
 
 export const defaultBotColor = colors[0][1];
 
-export function BotProfileFields({ theme, data, profile, onChange, id, hostId, hostField, pending = data.pending, nameError, nameFocusRequest }: {
+export function BotProfileFields({ theme, data, profile, onChange, id, hostId, hostField, pending = data.pending,
+  nameError, nameFocusRequest, colorValidation }: {
   theme: Theme; data: AssistantData; profile: Profile; onChange(fields: Partial<Profile>): void;
   id?: string; hostId?: string; hostField?: ReactNode; pending?: boolean; nameError?: string; nameFocusRequest?: number;
+  colorValidation?: Ref<ColorValidation>;
 }) {
   const { t } = data;
   const { target } = useUiMetrics();
@@ -73,8 +75,8 @@ export function BotProfileFields({ theme, data, profile, onChange, id, hostId, h
         })}
         <Button {...{ theme }} label={t("customColor")} icon="Palette" iconOnly disabled={pending} onPress={() => setCustomizing(!customizing)} />
       </View>
-      {customizing && !pending && <ColorPicker {...{ theme, color }} onChange={setColor}
-        labels={{ field: t("colorField"), hue: t("colorHue"), hex: t("colorHex") }} />}
+      {customizing && !pending && <ColorPicker {...{ theme, color }} onChange={setColor} validationRef={colorValidation}
+        labels={{ field: t("colorField"), hue: t("colorHue"), hex: t("colorHex"), invalidHex: t("invalidColorHex") }} />}
     </View>
     <Field {...{ theme }} label={t("instructions")} placeholder={t("instructionsPlaceholder")} value={role} onChangeText={(role) => onChange({ role })} editable={!pending} multiline maxLength={16_000} />
     <Field {...{ theme }} label={t("delegationNote")} placeholder={t("delegationNotePlaceholder")}

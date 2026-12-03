@@ -1,3 +1,5 @@
+import { validateCronExpression } from "@getpaseo/protocol/schedule/cron-expression";
+
 export const repeatOptions = ["repeatDaily", "repeatWeekdays", "repeatWeekly", "repeatMonthly", "customCron"] as const;
 export type Repeat = typeof repeatOptions[number];
 
@@ -35,7 +37,7 @@ export function parseTiming(expression: string): ScheduleTiming {
 export function toCron(timing: ScheduleTiming): string | null {
   if (timing.repeat === "customCron") {
     const cron = timing.expression.trim();
-    return /^\S+(?: +\S+){4}$/.test(cron) ? cron : null;
+    return cron && !validateCronExpression(cron) ? cron : null;
   }
   const time = timePattern.exec(timing.time);
   if (!time) return null;

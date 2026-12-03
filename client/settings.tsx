@@ -1,9 +1,10 @@
-import { useState } from "react";
+import { useRef, useState } from "react";
 import { useQuery } from "@tanstack/react-query";
 import { useTranslation, type PluginHostSummary } from "@getpaseo/plugin/client";
 import { Pressable, View } from "react-native";
 import { useAssistantData, type AssistantData } from "./data";
 import { BotProfileFields, defaultBotColor } from "./bot-profile-fields";
+import type { ColorValidation } from "./color-picker";
 import { Collection } from "./collection";
 import { messages } from "./strings";
 import { ActionBar, Button, ConfirmDelete, ModalLoading, ModalState, ModalText, Status, wrapRow, useUiMetrics, type Theme } from "./ui";
@@ -64,6 +65,8 @@ function ProfileEditor({ theme, data, bot, hostId, hosts, currentHostId, current
     delegationNote: bot?.delegationNote ?? "",
   }));
   const [confirmDelete, setConfirmDelete] = useState(false);
+  const [nameFocusRequest, requestNameFocus] = useState(0);
+  const colorValidation = useRef<ColorValidation>(null);
   const [selectedHostId, setSelectedHostId] = useState(hostId ?? currentHostId);
   const { target } = useUiMetrics();
   const { t, pending, error, change, setError } = data;
@@ -77,7 +80,11 @@ function ProfileEditor({ theme, data, bot, hostId, hosts, currentHostId, current
   const selectedHostAvailable = selectableHosts.some((host) => host.serverId === selectedHostId && host.available);
   const unregistered = selectableHosts.some((host) => host.serverId !== currentHostId && !registeredHostIds?.has(host.serverId));
   async function save() {
-    if (!profile.name.trim()) return setError(t("incomplete"));
+    if (!profile.name.trim()) {
+      requestNameFocus((count) => count + 1);
+      return;
+    }
+    if (colorValidation.current?.validate() === false) return;
     if (!bot && !selectedHostAvailable) return setError(t("hostUnavailable"));
     const { name, role, agentConfig, ...fields } = profile;
     const result = await change(bot
@@ -90,7 +97,8 @@ function ProfileEditor({ theme, data, bot, hostId, hosts, currentHostId, current
       : { op: "create", profile, hostId: selectedHostId });
     if (result) onClose();
   }
-  if (bot && confirmDelete) return <ConfirmDelete {...{ theme, data }} title={t("removeBot")}
+  if (bot && confirmDelete) return <ConfirmDelete {...{ theme, data }} title={t("removeNamedBot", { name: bot.name })}
+    description={t("removeBotImpact")}
     onCancel={() => setConfirmDelete(false)}
     onDelete={() => void change({ op: "delete", id: bot.id, hostId }).then((result) => { if (result) onClose(); })} />;
 
@@ -115,11 +123,12 @@ function ProfileEditor({ theme, data, bot, hostId, hosts, currentHostId, current
     {!selectedHostAvailable && <ModalText theme={theme} muted size="caption">{t("hostUnavailable")}</ModalText>}
   </>;
   return <View style={{ gap: 12 }}>
-    <BotProfileFields {...{ theme, data, hostField }} id={bot?.id} hostId={selectedHostId}
+    <BotProfileFields {...{ theme, data, hostField, nameFocusRequest, colorValidation }} id={bot?.id} hostId={selectedHostId}
+      nameError={nameFocusRequest > 0 && !profile.name.trim() ? t("nameRequired") : undefined}
       profile={profile.agentConfig === undefined ? { ...profile, agentConfig: bot?.agentConfig } : profile}
       onChange={(fields) => setProfile((current) => ({ ...current, ...fields }))} />
     <Status {...{ theme }} text={error} />
-    <ActionBar leading={bot && <Button {...{ theme }} label={t("removeBot").replace(/[?？]$/, "")}
+    <ActionBar leading={bot && <Button {...{ theme }} label={t("removeBot")}
       icon="Trash2" iconOnly danger disabled={pending} onPress={() => setConfirmDelete(true)} />}>
       <Button {...{ theme }} outline label={t("cancel")} onPress={onClose} disabled={pending} />
       <Button {...{ theme }} primary label={t(pending ? "savingBot" : bot ? "save" : "create")} onPress={() => void save()}

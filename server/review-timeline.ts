@@ -2,9 +2,10 @@ import { createHash } from "node:crypto";
 import { mkdir, readFile, rename, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
+import { isDeepStrictEqual } from "node:util";
 import type { PaseoAgentTimelineHandle } from "@getpaseo/client";
 import { z } from "zod";
-import { REVIEW_KIND, reviewRow, type ReviewRow } from "../shared/bots.ts";
+import { REVIEW_KIND, reviewRow, type ReviewReceipt, type ReviewRow } from "../shared/bots.ts";
 import { createSerialQueue } from "./serial-queue.ts";
 
 type Chat = { id: string; timeline: Pick<PaseoAgentTimelineHandle, "append" | "refetch"> };
@@ -31,25 +32,50 @@ export function createReviewTimeline(root: Promise<string>) {
     return chat.timeline.append({ type: "plugin", id: data.id, kind: REVIEW_KIND, version: 1, data });
   }
 
-  return {
-    publish: (chat: Chat, data: ReviewRow) => serialize(async () => {
-      try {
-        const path = await file(chat.id);
-        const rows = new Map((await read(path)).map((row) => [row.id, row]));
-        rows.set(data.id, data);
+  async function write(chat: Chat, update: (rows: Map<string, ReviewRow>) => ReviewRow[]) {
+    const path = await file(chat.id);
+    const saved = await read(path).catch((error) => {
+      console.warn("Could not read saved review receipts", error);
+      return undefined;
+    });
+    const rows = new Map(saved?.map((row) => [row.id, row]));
+    const changes = update(rows);
+    for (const row of changes) rows.set(row.id, row);
+    try {
+      if (saved) {
         await mkdir(join(await root, "review-timeline"), { recursive: true, mode: 0o700 });
         await writeFile(path + ".tmp", JSON.stringify([...rows.values()]), { mode: 0o600 });
         await rename(path + ".tmp", path);
-      } catch (error) {
-        console.warn("Could not save review receipt", error);
       }
-
+    } catch (error) {
+      console.warn("Could not save review receipt", error);
+    }
+    for (const row of changes) {
       try {
-        await append(chat, data);
+        await append(chat, row);
       } catch {
         await delay(250);
-        await append(chat, data).catch((error) => console.warn("Review timeline update failed", error));
+        await append(chat, row).catch((error) => console.warn("Review timeline update failed", error));
       }
+    }
+  }
+
+  return {
+    publish: (chat: Chat, data: ReviewRow) => serialize(() => write(chat, () => [data])),
+    resolve: (chat: Chat, anchorId: string, receipt: ReviewReceipt) => serialize(async () => {
+      let anchor!: ReviewRow;
+      await write(chat, (rows) => {
+        const saved = rows.get(anchorId);
+        const previous = saved?.receipts ?? [];
+        if (saved && !saved.anchorId && saved.state !== "anchor" && saved.state !== "pending") {
+          previous.push({ id: saved.id, name: saved.name, state: saved.state,
+            ...(saved.created && { created: true }), ...(saved.hubAction && { hubAction: saved.hubAction }) });
+        }
+        anchor = { id: anchorId, name: "", state: "anchor",
+          receipts: [...previous.filter(({ id }) => id !== receipt.id), receipt] };
+        return receipt.id === anchorId ? [anchor] : [anchor, { ...receipt, anchorId }];
+      });
+      return anchor;
     }),
     restore: (chat: Chat) => serialize(async () => {
       const missing = new Map((await read(await file(chat.id))).map((row) => [row.id, row]));
@@ -61,7 +87,7 @@ export function createReviewTimeline(root: Promise<string>) {
           if (item.type !== "plugin" || item.kind !== REVIEW_KIND) continue;
           const saved = missing.get(item.id);
           const current = reviewRow.safeParse(item.data);
-          if (saved && current.success && saved.state === current.data.state) missing.delete(item.id);
+          if (saved && current.success && isDeepStrictEqual(saved, current.data)) missing.delete(item.id);
         }
         if (!missing.size || !page.hasOlder || !page.startCursor) break;
         page = await chat.timeline.refetch({ direction: "before", cursor: page.startCursor, projection: "canonical" });

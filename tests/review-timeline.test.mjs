@@ -27,3 +27,29 @@ test("reopening a chat retries only its undelivered, latest review row", async (
     { id: "draft", state: "confirmed" },
   ]);
 });
+
+test("resolved reviews stay together at the visible queue anchor across reopening", async (t) => {
+  const { createReviewTimeline } = await import("../server/review-timeline.ts");
+  const root = await mkdtemp(join(tmpdir(), "bot-review-anchor-"));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const timeline = createReviewTimeline(Promise.resolve(root));
+  const items = new Map();
+  const chat = { id: "origin", timeline: {
+    async append(item) { items.set(item.id, item); },
+    async refetch() { return { entries: [...items.values()].map((item) => ({ item })) }; },
+  } };
+  await timeline.publish(chat, { id: "short", name: "Short draft", state: "pending" });
+  await timeline.publish(chat, { id: "long", name: "Long draft", state: "pending" });
+  await timeline.publish(chat, { id: "revealed", name: "Original", state: "replaced" });
+  await timeline.resolve(chat, "revealed", { id: "short", name: "Short draft", state: "confirmed", created: true });
+  await timeline.resolve(chat, "revealed", { id: "long", name: "Long draft", state: "discarded" });
+  items.delete("revealed");
+  await createReviewTimeline(Promise.resolve(root)).restore(chat);
+  assert.deepEqual(items.get("revealed").data.receipts, [
+    { id: "revealed", name: "Original", state: "replaced" },
+    { id: "short", name: "Short draft", state: "confirmed", created: true },
+    { id: "long", name: "Long draft", state: "discarded" },
+  ]);
+  assert.equal(items.get("short").data.anchorId, "revealed");
+  assert.equal(items.get("long").data.anchorId, "revealed");
+});

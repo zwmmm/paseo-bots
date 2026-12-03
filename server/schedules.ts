@@ -370,9 +370,16 @@ export async function applyTaskChange(client: Daemon, owner: TaskOwner, input: T
   }
 }
 
-export async function editTask(client: Daemon, owner: TaskOwner, input: TaskChange | { action: "list" }) {
+export async function editTask(client: Daemon & Partial<Pick<Client, "scheduleLogs">>, owner: TaskOwner, input: TaskChange | { action: "list" }) {
   if (input.action !== "list") await applyTaskChange(client, owner, input);
-  return (await listOwned(client, owner)).map(task);
+  const schedules = await listOwned(client, owner);
+  const logs = client.scheduleLogs?.bind(client);
+  if (!logs) return schedules.map(task);
+  return Promise.all(schedules.map(async (schedule) => {
+    const history = await logs({ id: schedule.id }).catch(() => undefined);
+    const running = history && !history.error && history.runs.some(({ status }) => status === "running");
+    return { ...task(schedule), ...(running && { running: true as const }) };
+  }));
 }
 
 export async function removeTasks(client: Daemon, owner: TaskOwner) {

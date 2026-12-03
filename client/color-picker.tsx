@@ -85,10 +85,11 @@ export function ColorPicker({ theme, color, onChange, labels, validationRef }: {
           backgroundColor: toHex({ hue: hsv.hue, saturation: 1, value: 1 }) }} />
       </View>
       <Input ref={hexInput} theme={theme} invalid={invalid} accessibilityLabel={labels.hex} value={hex} maxLength={7}
-        aria-describedby={invalid ? errorId : undefined} onBlur={() => setTouched(true)}
+        aria-describedby={invalid ? errorId : undefined}
         autoCorrect={false} autoCapitalize="characters"
         onChangeText={(text) => {
           setHex(text);
+          setTouched(true);
           if (validHex.test(text)) {
             setHsv(toHsv(text));
             onChange(text.toUpperCase());

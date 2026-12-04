@@ -86,6 +86,13 @@ export default function contribute(server: PluginServerContext) {
               return;
             }
             let output = "Demo reply";
+            if (prompt === "fixture markdown") {
+              for (const text of ["Checking the input", "Preparing the summary"]) {
+                emit({ type: "timeline.item", sessionId, item: { id: randomUUID(), type: "assistant_message", text } });
+                emit({ type: "timeline.item", sessionId, item: { id: randomUUID(), type: "reasoning", text: "Fixture work" } });
+              }
+              output = "## Demo summary\n\nThe input is ready.\n\n- First result\n- Second result";
+            }
             if (prompt.startsWith("fixture tools ")) {
               try { output = JSON.stringify(await callTasks(configs.get(sessionId)?.mcpServers ?? {}, JSON.parse(prompt.slice(14)))); }
               catch (error) { console.warn(String(error)); turn(turnId, "failed", String(error)); return; }

@@ -43,6 +43,12 @@ test("does not use the latest chat reply when the completion hook has no turn id
   assert.equal(await readScheduleReportText(timelineWith(assistant("其他会话的回复")), null), "");
 });
 
+test("distinguishes a missing event turn from a visible turn with no final reply", async () => {
+  const missing = timelineWith(assistant("Later reply", "later"));
+  await assert.rejects(readScheduleReportText(missing, "run", { requireTurn: true }), /not visible/);
+  assert.equal(await readScheduleReportText(timelineWith(tool), "run", { requireTurn: true }), "");
+});
+
 test("recovers the original run without using a later turn", async () => {
   const startCursor = { seq: 10, epoch: "current" };
   const timeline = {

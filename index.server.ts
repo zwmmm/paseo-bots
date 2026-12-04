@@ -11,6 +11,7 @@ import { eventSources, eventTaskMutation, eventTaskMutations, type EventTaskMuta
 import { createEventTasks, EVENT_RUN_KEY, type EventRun } from "./server/event-tasks";
 import { startEventReceiver } from "./server/event-receiver";
 import { createEventWorker } from "./server/event-worker";
+import { readEventResultText, shortEventError } from "./server/event-results";
 import { BOT_HOST_METADATA_KEY, BOT_METADATA_KEY, assistantChanges, assistantRpc, botCreate, botEdit,
   memForgetInput, memLsInput, memOverviewInput, memReadInput, memSearchInput, memUpsertInput,
   REVIEW_KIND, scheduleAgentDefaults, reviewChanges, reviewRpc, skillAction, skillId, taskAction, eventTaskActions, type Bot, type HubBindingPreview, type ChangeTarget, type ReviewDraft, type ReviewRow, type ReviewScope, type Skill, type SkillManagementChange, type TaskAgent, type TaskChange, type TaskPermissions } from "./shared/bots";
@@ -1726,13 +1727,12 @@ export default function contribute(server: PluginServerContext) {
   server.handle(eventReportRpc, async ({ id }, { paseo }) => {
     const run = await (await eventTasks).run(id);
     if (!run || run.phase !== "finished") return {};
-    const agent = (await paseo.agents.ref(id).refresh())?.agent;
-    await deliverEventResult(paseo, run, Boolean(agent?.background && agent.metadata?.[EVENT_RUN_KEY] === id));
+    await deliverEventResult(paseo, run);
     if (eventRunning.delete(id)) notify();
     return {};
   });
 
-  function deliverEventResult(paseo: Paseo, run: EventRun, runnerExists: boolean) {
+  function deliverEventResult(paseo: Paseo, run: EventRun) {
     return serializeReports(async () => {
       const store = await ready;
       const bot = (await store.list()).find(({ id }) => id === run.botId);
@@ -1743,8 +1743,12 @@ export default function contribute(server: PluginServerContext) {
       const id = "event:" + run.id;
       let report = saved.find((item) => item.id === id);
       if (!report) {
+        const runner = paseo.agents.ref(run.id);
+        const agent = run.configUnavailable ? null : (await runner.refresh())?.agent;
+        const runnerExists = Boolean(agent?.background && agent.metadata?.[EVENT_RUN_KEY] === run.id);
+        const text = await readEventResultText(run, runnerExists ? runner.timeline : undefined);
         report = { id, agentId, at: new Date().toISOString(), data: {
-          name: null, text: "", state: run.result, botId: bot.id, eventTaskId: run.taskId,
+          name: null, text, state: run.result, botId: bot.id, eventTaskId: run.taskId,
           ...(run.startedAt && (runnerExists || run.result !== "failed") && { startedAt: run.startedAt }),
           ...(runnerExists && { runAgentId: run.id }),
           ...(run.configUnavailable && { eventConfigUnavailable: true }),
@@ -1861,9 +1865,13 @@ export default function contribute(server: PluginServerContext) {
     }
     if (agent.metadata[EVENT_RUN_KEY] !== undefined) {
       const event = await eventRunFor(agent);
-      if (event) {
-        await (await eventTasks).finish(event.id, outcome.kind === "completed" ? "completed" : "failed");
-        if (eventRunning.delete(event.id)) notify();
+      if (event && !event.result && turnId) {
+        const failure = outcome.kind === "failed" ? shortEventError(outcome.error.message)
+          : outcome.kind === "canceled" ? shortEventError(outcome.reason) : undefined;
+        // The worker validates this turn against the submitted message before using it.
+        await (await eventTasks).observeTurn(event.id, {
+          turnId, result: outcome.kind === "completed" ? "completed" : "failed", failure,
+        });
       }
       return;
     }

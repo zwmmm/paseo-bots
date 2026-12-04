@@ -7,6 +7,7 @@ import { createSerialQueue } from "./serial-queue.ts";
 type StoredTask = EventTask & { botId: string; secret: string };
 type ExternalEvent = { key: string; context: string };
 export const EVENT_RUN_KEY = "personal-assistants.event-run";
+type EventTurnOutcome = { turnId: string; result: "completed" | "failed"; failure?: string };
 export type EventRun = {
   id: string; botId: string; taskId: string; revision: number; chatId?: string;
   agent: EventTask["agent"]; prompt: string; messageId: string; createdAt: string;
@@ -15,6 +16,9 @@ export type EventRun = {
   permission?: true;
   configUnavailable?: true;
   result?: "completed" | "failed" | "permission";
+  turnId?: string;
+  failure?: string;
+  turnOutcomes?: EventTurnOutcome[];
 };
 type State = { tasks: StoredTask[]; runs: Record<string, EventRun | null> };
 
@@ -163,7 +167,14 @@ export function createEventTasks(root: string) {
       run.permission = true;
       return true;
     }),
-    finish: (id: string, result: EventRun["result"], blocked?: EventTask["blocked"]) => updateRun(id, (run, state) => {
+    observeTurn: (id: string, outcome: EventTurnOutcome) => updateRun(id, (run) => {
+      if (run.result || run.turnOutcomes?.some(({ turnId }) => turnId === outcome.turnId)) return false;
+      (run.turnOutcomes ??= []).push(outcome);
+      return true;
+    }),
+    finish: (id: string, result: EventRun["result"], { blocked, turnId, failure }: {
+      blocked?: EventTask["blocked"]; turnId?: string; failure?: string;
+    } = {}) => updateRun(id, (run, state) => {
       if (run.result) return false;
       if (blocked && run.phase === "queued") {
         run.configUnavailable = true;
@@ -175,8 +186,13 @@ export function createEventTasks(root: string) {
           discard(state, task.id, run.id);
         }
       }
+      const observed = run.turnOutcomes?.find((outcome) => outcome.turnId === turnId);
       run.phase = "finished";
-      run.result = run.permission ? "permission" : result;
+      run.result = run.permission ? "permission" : observed?.result ?? result;
+      delete run.turnOutcomes;
+      if (turnId) run.turnId = turnId;
+      const reason = observed?.failure || failure;
+      if (run.result === "failed" && !run.configUnavailable && reason) run.failure = reason;
       return true;
     }),
     reported: (id: string) => mutate((state) => {

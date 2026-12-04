@@ -4,6 +4,7 @@ import { registerHooks } from "node:module";
 import { tmpdir } from "node:os";
 import { extname, join } from "node:path";
 import { test } from "node:test";
+import { createEventTasks, EVENT_RUN_KEY } from "../server/event-tasks.ts";
 
 test("only the Bot's bound or pending Agent receives its prompt and tools", async (t) => {
   const home = await realpath(await mkdtemp(join(tmpdir(), "paseo-bot-scope-")));
@@ -259,6 +260,50 @@ test("only the Bot's bound or pending Agent receives its prompt and tools", asyn
     assert.equal((await rpc({ op: "list" }, { paseo })).bots[0].running, true);
     await closeAfter({ agent });
     assert.equal((await rpc({ op: "list" }, { paseo })).bots[0].running, false);
+  });
+
+  await t.test("an event receipt retries a timeline read and uses only the triggering turn", async () => {
+    const tasks = createEventTasks(join(root, ".."));
+    await tasks.change("primary", { action: "create_event_task", task: {
+      trigger: { source: "paseo", event: "turn_finished" },
+      agent: { provider: "codex", model: "model", modeId: "read" }, prompt: "Write a report",
+    } });
+    await tasks.local("primary", opened.agentId, "chat-turn");
+    const [run] = await tasks.pending();
+    await tasks.claim(run.id, opened.agentId);
+    const agent = { id: run.id, cwd, background: true, metadata: { [EVENT_RUN_KEY]: run.id } };
+    const reply = (turnId, seqEnd, text) => ({ turnId, seqStart: seqEnd, seqEnd, item: { type: "assistant_message", text } });
+    const trigger = { turnId: "event-turn", seqStart: 3, seqEnd: 3,
+      item: { type: "user_message", clientMessageId: run.messageId, text: run.prompt } };
+    const final = "## Report\n\n- Ready";
+    let projectedError = "Temporary timeline read failure";
+    let canonicalError = "Temporary turn lookup failure";
+    const isolated = { ...paseo, agents: { ref: (id) => id !== run.id ? paseo.agents.ref(id) : {
+      refresh: async () => ({ agent }),
+      timeline: { refetch: async ({ projection, direction }) => {
+        if (projection === "projected" && projectedError) return { error: projectedError };
+        if (projection === "canonical" && canonicalError) return { error: canonicalError };
+        if (direction === "tail") return {
+          entries: [reply("later", 6, "Later reply")], hasOlder: true, startCursor: { seq: 6, epoch: "test" },
+        };
+        return { entries: [reply("earlier", 2, "Earlier reply"), trigger, reply("event-turn", 5, final)] };
+      } },
+    } } };
+    await turnAfter({ agent, turnId: "later", outcome: { kind: "failed", error: { message: "Unrelated failure" } } }, { paseo: isolated });
+    assert.equal((await tasks.run(run.id)).result, undefined);
+    await turnAfter({ agent, turnId: "event-turn", outcome: { kind: "completed" } }, { paseo: isolated });
+    canonicalError = "";
+    const recovered = createEventTasks(join(root, ".."));
+    await recovered.finish(run.id, "failed", { turnId: "event-turn" });
+    assert.equal((await recovered.run(run.id)).result, "completed");
+    const report = () => handlers.get("assistant-event-report")({ id: run.id }, { paseo: isolated });
+    const rows = () => reportEntries.map(({ item }) => item).filter(({ id }) => id === "event:" + run.id);
+    await assert.rejects(report(), /Temporary timeline read failure/);
+    assert.deepEqual(rows(), []);
+    projectedError = "";
+    await Promise.all([report(), report()]);
+    assert.equal(rows().length, 1);
+    assert.equal(rows()[0].data.text, final);
   });
 
   await t.test("reuses an active session inside the Bot background workspace instead of creating a new one", async () => {

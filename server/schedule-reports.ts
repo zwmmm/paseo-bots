@@ -56,9 +56,9 @@ export async function restoreScheduleTimeline(timeline: ReportTimeline, reports:
 }
 
 export async function readScheduleReportText(
-  timeline: ReportTimeline,
+  timeline: Pick<ReportTimeline, "refetch">,
   turnId?: string | null,
-  { startedAt, endedAt }: { startedAt?: string; endedAt?: string } = {},
+  { startedAt, endedAt, requireTurn }: { startedAt?: string; endedAt?: string; requireTurn?: boolean } = {},
 ) {
   if (!turnId && !startedAt) return "";
   const options = { limit: 1, wholeTurns: true, projection: "projected" } as const;
@@ -80,7 +80,10 @@ export async function readScheduleReportText(
       return "";
     }
     if ((!turnId && !endedAt) || !page.hasOlder || !page.startCursor ||
-        (startedAt && page.entries.every(({ timestamp }) => timestamp < startedAt))) return "";
+        (startedAt && page.entries.every(({ timestamp }) => timestamp < startedAt))) {
+      if (requireTurn) throw new Error("The event run turn is not visible in its projected timeline");
+      return "";
+    }
     page = await timeline.refetch({ ...options, direction: "before", cursor: page.startCursor });
     if (page.reset && !page.error) throw new Error("The run timeline changed while reading its result");
   }

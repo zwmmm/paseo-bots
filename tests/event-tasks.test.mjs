@@ -6,6 +6,8 @@ import { join } from "node:path";
 import { test } from "node:test";
 import { createEventTasks } from "../server/event-tasks.ts";
 import { startEventReceiver } from "../server/event-receiver.ts";
+import { createEventWorker } from "../server/event-worker.ts";
+import { readEventResultText } from "../server/event-results.ts";
 
 const agent = { provider: "codex", model: "demo", modeId: "read-only" };
 const prompt = "Report the pending work";
@@ -78,6 +80,71 @@ test("Paseo turn delivery remains scoped to the owning Bot and deduplicates afte
   const [run] = await tasks.pending();
   assert.equal(run.botId, "a");
   assert.equal(run.chatId, "chat-a");
+});
+
+async function recoverEvent(t, result, item, text) {
+  const { root, tasks } = await fixture(t);
+  await create(tasks, "a", paseo);
+  await tasks.local("a", "chat-a", "origin");
+  const [run] = await tasks.pending();
+  await tasks.claim(run.id, "chat-a");
+  const agent = { id: run.id, background: true, metadata: { "personal-assistants.event-run": run.id },
+    status: "error", lastError: "The later turn failed", pendingPermissions: [] };
+  const entry = (turnId, seqStart, item) => ({ turnId, seqStart, seqEnd: seqStart, item });
+  let visible = false;
+  const ref = {
+    refresh: async () => ({ agent }),
+    timeline: { refetch: async ({ direction }) => !visible ? { agent, entries: [] } : direction === "tail" ? {
+      agent, hasOlder: true, startCursor: { seq: 6, epoch: "test" },
+      entries: [entry("later", 6, { type: "error", message: agent.lastError })],
+    } : {
+      agent, entries: [
+        entry("earlier", 2, { type: "error", message: "The earlier turn failed" }),
+        entry("event", 3, { type: "user_message", clientMessageId: run.messageId }),
+        entry("event", 4, item),
+      ],
+    } },
+  };
+  const controller = new AbortController();
+  t.after(() => controller.abort());
+  const receipts = [];
+  let online = false;
+  const makeWorker = () => createEventWorker({
+    tasks: createEventTasks(root), signal: controller.signal,
+    withDaemon: (work) => work({ agents: { ref: () => ref } }),
+    report: async (finished) => {
+      if (!online) throw new Error("Temporary delivery failure");
+      receipts.push(await readEventResultText(finished, ref.timeline));
+    },
+    notify: () => {},
+  });
+  await makeWorker()();
+  assert.equal((await tasks.run(run.id)).result, undefined);
+  visible = true;
+  await makeWorker()();
+  assert.equal((await tasks.run(run.id)).result, result);
+  await makeWorker()();
+  assert.equal((await tasks.run(run.id)).phase, "finished");
+  online = true;
+  await makeWorker()();
+  await makeWorker()();
+  assert.deepEqual(receipts, [text]);
+  assert.deepEqual(await tasks.pending(), []);
+}
+
+test("the worker recovers a scoped failure across restarts and retries delivery", (t) =>
+  recoverEvent(t, "failed", { type: "error", message: "Actual failure\n\nProvider diagnostics" }, "Actual failure"));
+
+test("the worker recovers the event result when a later turn failed", (t) =>
+  recoverEvent(t, "completed", { type: "assistant_message", text: "## Ready\n\n- Result" }, "## Ready\n\n- Result"));
+
+test("a blank hook error does not hide an error recorded in the triggering turn", async () => {
+  const run = { result: "failed", turnId: "event", messageId: "original", failure: "" };
+  const timeline = { refetch: async () => ({ entries: [
+    { turnId: "event", seqStart: 1, seqEnd: 1, item: { type: "user_message", clientMessageId: "original" } },
+    { turnId: "event", seqStart: 2, seqEnd: 2, item: { type: "error", message: "Quota exceeded" } },
+  ] }) };
+  assert.equal(await readEventResultText(run, timeline), "Quota exceeded");
 });
 
 test("A signed GitHub creation cannot be replayed with a different delivery header", async (t) => {

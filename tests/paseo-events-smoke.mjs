@@ -108,7 +108,7 @@ try {
   assert.ok(JSON.stringify(entries).includes("https://github.com/demo/repo/pull/7"));
   assert.ok(entries.some((item) => item.type === "assistant_message" && item.text.includes(token)));
   assert.ok(!JSON.stringify(entries).includes("UNTRUSTED_"));
-  assert.equal(prReport.data.text, "");
+  assert.ok(prReport.data.text.includes(token));
   assert.ok((await list()).find(({ id }) => id === pr.id).receivedAt);
   console.log("PASS 隔离宿主在聊天未打开时接收签名 PR、选择任务模型、加载角色、重载后恢复且只回执一次");
 

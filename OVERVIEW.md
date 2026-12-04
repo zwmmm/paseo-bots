@@ -16,7 +16,7 @@ New schedules use Paseo Heartbeats to start a separate Agent and return results 
 
 ## Event tasks
 
-In **Bot settings → Tasks → Event tasks**, choose a generic webhook, a newly opened GitHub pull request or issue, or the end of a turn in the Bot's chat. Each match starts a separate Agent with the task's saved instructions, model, and permission mode where available. The Bot's chat receives the result or a notice if the run ends because it needs approval. Creating or editing an event task from chat requires confirmation.
+In **Bot settings → Tasks → Event tasks**, choose a generic webhook, a newly opened GitHub pull request or issue, or the end of a turn in the Bot's chat. Each match starts a separate Agent with the task's saved instructions, model, and permission mode. The Bot's chat receives the result or a notice if the run ends because it needs approval. Creating or editing an event task from chat requires confirmation.
 
 The inbound webhook listener binds only to `127.0.0.1`. Remote senders need an HTTPS reverse proxy that forwards `/bot-events/` to the loopback address shown in the task's connection settings. Generic webhook requests use the task's Bearer token. GitHub deliveries are verified with the task's signing secret. GitHub runs add the event type and the opened item's URL to the saved instructions. The Paseo host must be running to receive deliveries.
 

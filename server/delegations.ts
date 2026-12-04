@@ -6,12 +6,12 @@ import type { PluginHookEvents } from "@getpaseo/plugin/server";
 import { createSerialQueue } from "./serial-queue.ts";
 import { readJson, writeJson } from "./json-file.ts";
 
-export const DELEGATION_BOT_KEY = "personal-assistants.delegated-bot-id";
-export const DELEGATION_TASK_KEY = "personal-assistants.delegation-task-id";
+import { DELEGATION_BOT_KEY, DELEGATION_TASK_KEY } from "../shared/delegation.ts";
+export { DELEGATION_BOT_KEY, DELEGATION_TASK_KEY };
 const taskIdPattern = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/;
 
 type Address = ReturnType<PaseoApi["agents"]["ref"]>["address"];
-type Source = { source: Address; sourceBotId: string; parentTaskId?: string };
+type Source = { source: Address; sourceBotId?: string; parentTaskId?: string };
 type Launch = Source & {
   botId: string;
   targetName: string;
@@ -32,6 +32,7 @@ type Record = Launch & {
   outcomes?: { turnId: string | null; outcome: Outcome }[];
   creationAttempts?: number;
   startError?: string;
+  creationConfirmed?: true;
   result?: string;
   delivery?: Delivery;
   deliveryError?: string;
@@ -133,6 +134,7 @@ export function createDelegations(root: string, stopped: () => boolean) {
       metadata: { [DELEGATION_BOT_KEY]: record.botId, [DELEGATION_TASK_KEY]: record.taskId },
     });
     if (handle.id !== record.agentId) throw new Error("BOT_DELEGATION_START_FAILED");
+    record.creationConfirmed = true;
     record.phase = "running";
     delete record.startError;
     await save(record);
@@ -218,6 +220,12 @@ export function createDelegations(root: string, stopped: () => boolean) {
         { text: "", turnId: undefined, error: undefined });
       return;
     }
+    if (record.phase === "creating") {
+      record.creationConfirmed = true;
+      record.phase = "running";
+      delete record.startError;
+      await save(record);
+    }
     if (snapshot.status === "initializing") return;
     const result = firstTurn(await timelineFromMessage(handle.timeline, record.messageId));
     const event = result.turnId && record.outcomes?.find((item) => item.turnId === result.turnId);
@@ -253,6 +261,23 @@ export function createDelegations(root: string, stopped: () => boolean) {
     }
   }
 
+  function startResult(record: Record) {
+    if (record.phase === "failed" && record.startError && !record.creationConfirmed) {
+      throw new Error("BOT_DELEGATION_START_FAILED");
+    }
+    return { taskId: record.taskId, agentId: record.agentId, targetName: record.targetName,
+      status: record.phase === "creating" ? "confirming" as const : "started" as const };
+  }
+
+  async function confirmStart(paseo: PaseoApi, record: Record) {
+    try {
+      await recoverRecord(paseo, record);
+    } catch (error) {
+      console.warn("Could not confirm Bot delegation start", record.taskId, error);
+    }
+    return startResult(record);
+  }
+
   return {
     identity,
     hasRecords: async () => (await files()).some((name) => name.endsWith(".json")),
@@ -270,14 +295,16 @@ export function createDelegations(root: string, stopped: () => boolean) {
       } catch (error) {
         record.startError = reason(error);
         await save(record);
-        try {
-          await recoverRecord(paseo, record);
-        } catch (recoveryError) {
-          console.warn("Could not confirm Bot delegation start", record.taskId, recoveryError);
-        }
-        if (record.phase === "failed") throw new Error("BOT_DELEGATION_START_FAILED");
+        return confirmStart(paseo, record);
       }
-      return { taskId: record.taskId, agentId: record.agentId };
+      return startResult(record);
+    }),
+    resumeStart: (paseo: PaseoApi, source: Address, id: string) => serialized(async () => {
+      const record = await read(id);
+      if (!record || record.source.serverId !== source.serverId || record.source.agentId !== source.agentId) {
+        throw new Error("BOT_DELEGATION_NOT_FOUND");
+      }
+      return record.phase === "creating" ? confirmStart(paseo, record) : startResult(record);
     }),
     async status(id: string, source: Address) {
       const record = await read(id);

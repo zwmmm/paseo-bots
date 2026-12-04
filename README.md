@@ -11,7 +11,7 @@ Add personal bots to the default Paseo sidebar. Each bot has a native Agent chat
 - **Sidebar and native chat.** Select a bot to open or resume its Paseo chat. Bot sessions are grouped in the Bot section of the sidebar, where you can see running, waiting, and unread states.
 - **Profiles and hosts.** Start with Ally or create additional bots from the sidebar or in chat. Set a name, avatar, color, role instructions, and an optional delegation note. Manage bots on connected hosts where Paseo Bots is installed. Each host owns its bot data.
 - **Advanced configuration.** In a bot's Profile tab, choose a provider, model, thinking level, permission mode, and any options the provider supports on that host. New bot chats use the bot's saved configuration.
-- **Delegation history.** Existing runs remain in the native Subagents panel. In the originating Bot chat, ask for the status of an existing run. New delegations require host support for verifying the user message behind a tool call.
+- **Task delegation.** In an existing workspace or Bot chat, start a message with `@Bot Name.bot` and a task. **Add Bot** in the composer selects a local target and fills in the same prefix. The parent Agent decides whether to delegate and passes the task and relevant context to a native child session. The first result returns to the parent chat. Open **View run** or the native Subagents panel to inspect it.
 - **Long-term memory.** Ask a bot to remember, update, or forget information. Search and filter memories, edit their details, pin important items, and archive or restore entries in settings. Memory can be disabled per bot, and automatic extraction can be disabled for the host.
 - **Private Skills.** Save reusable workflows in chat or edit them in settings. Enable, disable, restore, or delete Skills. Import from a public GitHub repository, skills.sh, or a folder on the bot's host.
 - **Schedules.** Create, edit, pause, resume, or run a recurring task from chat or settings. New Paseo Heartbeats run a separate Agent and post results back to the bot's chat. The editor starts with the bot's model settings. Each schedule saves its own settings and permission mode. The host needs to be online when it runs.
@@ -31,7 +31,7 @@ Add personal bots to the default Paseo sidebar. Each bot has a native Agent chat
 
 ![Paseo desktop showing the Bot sidebar and a delegated result in the originating chat](assets/screenshots/sidebar-and-chat.png)
 
-### Delegation history
+### Delegation
 
 ![A delegated Research Assistant task in Paseo's native Subagents panel](assets/screenshots/bot-delegation.png)
 
@@ -43,7 +43,7 @@ Add personal bots to the default Paseo sidebar. Each bot has a native Agent chat
 
 ## Install
 
-Enable plugins on the Paseo host, then install **Paseo Bots** from the plugin catalog. Chat-based management requires Paseo tools in the agent session. Enable **Inject Paseo tools into agents** under the host's **Tools & prompts** settings if needed.
+Enable plugins on the Paseo host, then install **Paseo Bots** from the plugin catalog. Chat-based management and delegation require Paseo tools in the agent session. Enable **Inject Paseo tools into agents** under the host's **Tools & prompts** settings if needed.
 
 ## Event tasks
 

@@ -9,6 +9,9 @@ import { installReviews } from "./client/reviews";
 import { ApprovalSettings } from "./client/approval-settings";
 import { REVIEW_KIND, reviewRow, scheduledResult, SCHEDULE_RESULT_KIND } from "./shared/bots";
 import { ScheduledResult } from "./client/schedule-result";
+import { DELEGATION_STARTED_KIND, delegationStarted } from "./shared/delegation";
+import { DelegationComposerItem, DelegationStarted } from "./client/delegation";
+import { delegationTimeline } from "./client/delegation-timeline";
 
 function OpenChat({ navigation, params }: PluginScreenProps) {
   // Paseo 0.17 exposes native Agent navigation to screens, but not to sidebar items.
@@ -42,5 +45,15 @@ export default function contribute(client: PluginClientContext) {
   const removeReview = client.addTimelineRenderer({
     kind: REVIEW_KIND, version: 1, schema: reviewRow, Component: reviews.Timeline,
   });
-  return () => { reviews.dispose(); removeReview(); removeSidebar(); removeSettings(); removeNavigation(); removeResult(); disconnect(); };
+  const removeDelegation = client.addComposerItem?.({ id: "bot-delegation", Component: (props) =>
+    <QueryClientProvider client={cache}><DelegationComposerItem {...props} /></QueryClientProvider>,
+  });
+  const removeDelegationStarted = client.addTimelineRenderer({
+    kind: DELEGATION_STARTED_KIND, version: 1, schema: delegationStarted,
+    Component: (props) => <DelegationStarted {...props} openRun={(agentId) => {
+      client.openScreen({ screenId: "open-chat", params: { agentId, serverId: props.host.id } });
+    }} />,
+  });
+  const removeDelegationTimeline = client.addTimelineTransformer?.(delegationTimeline);
+  return () => { removeDelegationTimeline?.(); removeDelegationStarted(); removeDelegation?.(); reviews.dispose(); removeReview(); removeSidebar(); removeSettings(); removeNavigation(); removeResult(); disconnect(); };
 }

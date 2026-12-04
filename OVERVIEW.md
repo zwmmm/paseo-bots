@@ -6,9 +6,9 @@ Rename the built-in Ally bot, create more bots, and manage bots on connected hos
 
 Paste a public OpenBot Agent detail URL or an Octop expert ZIP URL into your Bot chat and ask to import it. The Bot adapts the role and private Skills for Paseo and proposes a new Bot for review. Confirm the card to save the Bot, and select any configured schedules you want to enable.
 
-Open the Subagents panel to inspect existing delegation runs and respond to their permission requests. Pending results still return to the original conversation. New delegations require host support for verifying the user message behind a tool call.
+From an existing workspace or Bot conversation, choose **Add Bot** in the composer or begin a message with `@Bot Name.bot` followed by a task. The parent Agent decides whether to delegate to the local Bot. The first result returns to the conversation and **View run** opens the native child session.
 
-Paseo Bots requires Paseo 0.17.5 or later and npm on the host to fetch locked dependencies. Chat-based management requires Paseo tools to be enabled in the agent session. Remote Skill imports require Git and outbound access to GitHub. Installed bots, settings, task histories, and private files belong to their respective hosts.
+Paseo Bots requires Paseo 0.17.5 or later and npm on the host to fetch locked dependencies. Chat-based management and delegation require Paseo tools to be enabled in the agent session. Remote Skill imports require Git and outbound access to GitHub. Installed bots, settings, task histories, and private files belong to their respective hosts.
 
 Manage memories, Skills, and schedules from chat or the bot's settings. Search, pin, edit, archive, or restore saved memories. Turn off memory per bot or disable automatic extraction in Chat approvals. Skill drafts show changes for review, and Skills can be imported from public GitHub repositories, skills.sh, or a folder on the host. Chat approvals control when Skill and schedule edits need confirmation. Chat proposals for bot profile changes, new schedules, or schedule permission changes always require confirmation.
 

@@ -132,3 +132,36 @@ test("a rejected task creation is retried under the same key and then reported a
   assert.match(reports[0].text, /The target workspace is gone/);
   assert.equal((await tasks.status(reports[0].options.messageId, source)).phase, "failed");
 });
+
+test("an unconfirmed creation returns a stable run to check later instead of claiming it started", async (t) => {
+  const root = await mkdtemp(join(tmpdir(), "bot-delegation-confirm-"));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const source = { serverId: "host", agentId: "source" };
+  const attempts = [];
+  let restored = false;
+  let child;
+  const paseo = {
+    workspaces: { ref: () => ({ agents: { create: async (input) => {
+      attempts.push(input.idempotencyKey);
+      child = { id: input.agentId, workspaceId: "workspace", cwd: "/target", parentAgentId: source.agentId,
+        status: "initializing", metadata: input.metadata };
+      throw new Error("creation response lost");
+    } } }) },
+    agents: { ref: (id) => ({ refresh: async () => {
+      if (id === source.agentId) return { agent: { id } };
+      if (!restored) throw new Error("transport temporarily unavailable");
+      return { agent: child };
+    } }) },
+  };
+  const original = createDelegations(root, () => false);
+  const pending = await original.start(paseo, { source, botId: "b", targetName: "Bot B", cwd: "/target",
+    workspaceId: "workspace", config: { provider: "codex/chosen" }, prompt: "Review the appendix." });
+  assert.equal(pending.status, "confirming");
+  const restarted = createDelegations(root, () => false);
+  await assert.rejects(restarted.resumeStart(paseo, { ...source, agentId: "other" }, pending.taskId), /BOT_DELEGATION_NOT_FOUND/);
+  restored = true;
+  const confirmed = await restarted.resumeStart(paseo, source, pending.taskId);
+  assert.equal(confirmed.status, "started");
+  assert.equal(confirmed.agentId, pending.agentId);
+  assert.equal(attempts.length, 1);
+});

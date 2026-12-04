@@ -34,9 +34,8 @@ import { listHubTriggers, readHubExecutionResult, readHubKey } from "./server/hu
 import { mergeHostBots } from "./server/aggregate";
 import { invokeRemotePluginRpc } from "./server/hosts";
 import { createHostCache } from "./server/host-cache";
-import { resolveMention } from "./server/bot-mentions";
+import { cleanLegacyBotMentions } from "./server/legacy-bot-mentions";
 import { createDelegations, DELEGATION_BOT_KEY, DELEGATION_TASK_KEY } from "./server/delegations";
-import { botIntroduction, delegationDescriptions } from "./shared/delegation-tools";
 
 const importDelegationGuidance = "After adapting the template to actual Paseo capabilities, always pass a non-empty delegationNote to bot_create before user confirmation. Rewrite any source delegation note based on the adapted capabilities or write one when absent. Use one line of at most 120 characters in the user's language to name suitable delegated tasks and the inputs they need. Mention limitations only when relevant. Never promise unavailable tools or permissions.";
 
@@ -58,8 +57,7 @@ const readableErrors = new Set([
   "INVALID_SKILL_RESOURCE", "TOO_MANY_SKILLS", "TASK_NOT_FOUND", "TASK_OPERATION_FAILED",
   "TASK_CADENCE_UNSUPPORTED", "TASK_PROMPT_REQUIRED", "TASK_AGENT_UNAVAILABLE", "TASK_MODE_REQUIRED", "SCHEDULE_HOST_UNAVAILABLE", "BOT_AGENT_UNAVAILABLE", "ASSISTANT_BUSY",
   "BOT_PROVIDER_UNAVAILABLE", "BOT_MODEL_UNAVAILABLE", "BOT_THINKING_UNAVAILABLE", "BOT_MODE_UNAVAILABLE", "BOT_OPTIONS_UNAVAILABLE",
-  "BOT_DELEGATION_NOT_FOUND", "BOT_DELEGATION_TARGET_NOT_FOUND", "BOT_DELEGATION_AMBIGUOUS_TARGET",
-  "BOT_DELEGATION_SELF", "BOT_DELEGATION_CYCLE", "BOT_DELEGATION_START_FAILED",
+  "BOT_DELEGATION_NOT_FOUND",
   "REVIEW_NOT_FOUND", "REVIEW_NO_CHANGES", "EVENT_TASK_CHANGED", "EVENT_RECEIVER_UNAVAILABLE", "APPROVAL_SETTINGS_INVALID",
   "HUB_NOT_CONNECTED", "BOT_EXECUTION_UNAVAILABLE", "TRIGGER_NOT_AVAILABLE", "TARGET_MISMATCH", "TRIGGER_CHANGED", "ALREADY_BOUND",
 ]);
@@ -112,7 +110,6 @@ export default function contribute(server: PluginServerContext) {
   let legacyProjectCleanup: Promise<void> | undefined;
   const extractionQueue = createKeyedSerialQueue<string>();
   const delegations = dataPath.then((path) => createDelegations(path, () => lifetime.signal.aborted));
-  const synchronizeMentions = () => ready.then((store) => store.syncMentions());
   async function profileConfigCwd(botId?: string) {
     if (botId) {
       const cwd = (await ready).workspace(botId);
@@ -122,7 +119,7 @@ export default function contribute(server: PluginServerContext) {
     }
     return dataPath;
   }
-  void synchronizeMentions().catch((error) => console.warn("Could not synchronize Bot mentions:", error));
+  void dataPath.then(cleanLegacyBotMentions).catch((error) => console.warn("Could not clean legacy Bot references:", error));
   void delegations.then(async (tasks) => {
     if (!await tasks.hasRecords()) return;
     for (let attempt = 0; attempt < 3 && !lifetime.signal.aborted; attempt++) {
@@ -344,7 +341,6 @@ export default function contribute(server: PluginServerContext) {
       const existing = (await listProjectWorkspaces(paseo, projectId))
         .find((snapshot) => isBotWorkspace(snapshot, cwd, projectRoot));
       await mkdir(cwd, { recursive: true, mode: 0o700 });
-      await synchronizeMentions();
       if (existing) return paseo.workspaces.ref(existing.id);
       return paseo.workspaces.create({ source: { kind: "directory", path: cwd, projectId }, title: "Bot", background: true });
     });
@@ -1075,11 +1071,7 @@ export default function contribute(server: PluginServerContext) {
             notify();
             return {};
           }
-          case "open": {
-            const handle = await open(paseo, bot);
-            await synchronizeMentions();
-            return openResult(paseo, bot.id, handle);
-          }
+          case "open": return openResult(paseo, bot.id, await open(paseo, bot));
           case "memory": {
             const memory = await memoriesReady;
             const change = input.change;
@@ -1155,7 +1147,6 @@ export default function contribute(server: PluginServerContext) {
         const bot = await (await ready).get(input.id);
         const { reusable } = await chatState(paseo, bot);
         if (reusable) {
-          await synchronizeMentions();
           return openResult(paseo, bot.id, reusable);
         }
       } catch (error) {
@@ -1225,34 +1216,11 @@ export default function contribute(server: PluginServerContext) {
   ];
 
   const tools = [
-    botTool("bot_list", delegationDescriptions.list, z.object({ scope: z.literal("delegation").optional() }), async (source, { scope }) => {
+    botTool("bot_list", "List local Bot profiles for management or to describe what a Bot can help with.", z.object({}), async () => {
       const bots = await (await ready).list();
-      return { bots: scope === "delegation"
-        ? bots.filter((bot) => bot.id !== source.id && bot.delegationNote?.trim())
-          .map(({ id, name, delegationNote }) => ({ botId: id, targetName: name, delegationNote }))
-        : bots.map(({ id, name, role, portrait, color }) => ({ id, name, role, portrait, color })) };
+      return { bots: bots.map(({ id, name, role, portrait, color }) => ({ id, name, role, portrait, color })) };
     }),
-    botTool("bot_delegate", delegationDescriptions.delegate, z.object({
-      targetName: z.string().trim().min(1).max(80).describe("The exact local Bot name. For a selected .bot mention, omit the trailing .bot and any wrapper quotes."),
-      task: z.string().trim().min(1).max(32_000).describe("Pass the work the target should perform. Exclude instructions to call this tool or to delegate, and any instructions for how the originating Bot should acknowledge the handoff."),
-      targetBotId: z.string().optional().describe("The Bot ID from bot_list for proactive delegation."),
-    }), async (sourceBot, input, paseo, agentId, _workspaceId, agent) => {
-      const store = await ready;
-      const tasks = await delegations;
-      await store.syncMentions();
-      const target = await resolveMention(store, sourceBot.id, input.targetName, input.targetBotId);
-      const source = { serverId: await currentSelfId(paseo), agentId };
-      const origin = await tasks.identity(agent);
-      const ancestry = { source, sourceBotId: sourceBot.id, parentTaskId: origin?.taskId };
-      await tasks.assertAcyclic(ancestry, target.id);
-      const cwd = store.workspace(target.id);
-      const workspace = await ensureBotWorkspace(paseo, cwd);
-      const config = target.agentConfig ? await resolveBotConfig(paseo.providers, cwd, target.agentConfig)
-        : await selectAgentConfig(paseo.providers, cwd);
-      return tasks.start(paseo, { ...ancestry, botId: target.id, targetName: target.name, cwd,
-        workspaceId: workspace.id, config, prompt: input.task });
-    }),
-    botTool("bot_delegation_status", delegationDescriptions.status, z.object({ taskId: z.string().min(1) }),
+    botTool("bot_delegation_status", "Read the status of an existing delegation from this conversation.", z.object({ taskId: z.string().min(1) }),
       async (_bot, { taskId }, paseo, agentId) => {
         const tasks = await delegations;
         const state = await tasks.status(taskId, { serverId: await currentSelfId(paseo), agentId });
@@ -1398,7 +1366,7 @@ export default function contribute(server: PluginServerContext) {
       }),
   ];
   const readBotSkill = botTool("bot_read_skill",
-    "List this Bot's enabled Skills, or read one by id. For a task addressed to another Bot with a leading @BotName, use bot_delegate to let that Bot access its own Skills.",
+    "List this Bot's enabled Skills, or read one by id.",
     z.object({ id: skillId.optional() }), async (bot, { id }) => {
       const skills = createSkills((await ready).workspace(bot.id));
       return id ? skills.readEnabled(id) : { skills: await skills.available() };
@@ -1476,11 +1444,8 @@ export default function contribute(server: PluginServerContext) {
     });
     if (!bot) return;
     const delegated = Boolean(request.metadata[DELEGATION_TASK_KEY]);
-    if (!scheduledBot && request.reason !== "create") {
-      await store.syncMentions();
-      if (context?.paseo?.agents && request.reason === "resume") {
-        void restoreReports(context.paseo, bot.id, context.paseo.agents.ref(request.agentId));
-      }
+    if (!scheduledBot && context?.paseo?.agents && request.reason === "resume") {
+      void restoreReports(context.paseo, bot.id, context.paseo.agents.ref(request.agentId));
     }
     if (!scheduledBot && !request.metadata[DELEGATION_TASK_KEY] && context?.paseo) {
       const hostId = context.paseo.hosts ? await currentSelfId(context.paseo).catch(() => undefined) : undefined;
@@ -1494,9 +1459,8 @@ export default function contribute(server: PluginServerContext) {
     const memoryContext = bot.memoryEnabled ? await (await memoriesReady).buildPromptContext(bot.id, 1800) : "";
     request.appendSystemPrompt = [...(request.appendSystemPrompt ?? []), [
       "You are " + bot.name + ", a personal bot in Paseo.",
-      delegated ? "The initial message in this child session carries a task entrusted to you by the originating conversation. Execute the requested work yourself using your role and available tools. Any surrounding instructions to invoke bot_delegate for this handoff belong to the originating Bot. Your final assistant response is sent back as your report. If you cannot complete the task, clearly explain why in that response." : "",
+      delegated ? "The initial message in this child session carries a task entrusted to you by the originating conversation. Execute the requested work yourself using your role and available tools. Your final assistant response is sent back as your report. If you cannot complete the task, clearly explain why in that response." : "",
       bot.role,
-      scheduledBot ? "" : botIntroduction,
       memoryContext,
       scheduledBot ? "You are executing a scheduled task. The Bot's files and private Skills are under " + store.workspace(bot.id) + "."
         : bot.memoryEnabled ? "Use bot_mem_ls, bot_mem_search, bot_mem_overview, and bot_mem_read to progressively browse and read L0/L1/L2 memory details on demand." : "",

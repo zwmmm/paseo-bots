@@ -162,20 +162,13 @@ test("only the Bot's bound or pending Agent receives its prompt and tools", asyn
   assert.ok(newTab.tools.some(({ name }) => name === "bot_skills"));
   assert.ok(newTab.appendSystemPrompt?.length);
 
-  await t.test("delegation discovery reads current notes and leaves manual target resolution available", async () => {
+  await t.test("only historical delegation status is available in a Bot chat", async () => {
     const { bot: target } = await rpc({ op: "create", profile: { name: "审阅助手", delegationNote: "Check references." } }, { paseo });
-    await rpc({ op: "create", profile: { name: "手动助手", delegationNote: "" } }, { paseo });
     const agent = { id: "new-tab-agent", workspaceId: "wks-1", parentAgentId: null, cwd, background: false, metadata };
+    assert.ok(!newTab.tools.some(({ name }) => name === "bot_delegate"));
     const list = newTab.tools.find(({ name }) => name === "bot_list");
-    assert.deepEqual((await list.execute({ scope: "delegation" }, { agent, paseo })).structuredContent,
-      { bots: [{ botId: target.id, targetName: "审阅助手", delegationNote: "Check references." }] });
-    assert.ok((await list.execute({}, { agent, paseo })).structuredContent.bots.some(({ name }) => name === "手动助手"));
-    await rpc({ op: "update", id: target.id, profile: { delegationNote: "" } }, { paseo });
-    assert.deepEqual((await list.execute({ scope: "delegation" }, { agent, paseo })).structuredContent, { bots: [] });
-    const delegate = newTab.tools.find(({ name }) => name === "bot_delegate");
-    assert.equal((await delegate.execute({ targetName: "Ally", task: "review" }, { agent, paseo })).text, "BOT_DELEGATION_SELF");
-    assert.equal((await delegate.execute({ targetName: "审阅助手", targetBotId: "different", task: "review" }, { agent, paseo })).text,
-      "BOT_DELEGATION_TARGET_NOT_FOUND");
+    assert.ok((await list.execute({}, { agent, paseo })).structuredContent.bots.some(({ id }) => id === target.id));
+    assert.ok(newTab.tools.some(({ name }) => name === "bot_delegation_status"));
   });
 
   const memoryTool = newTab.tools.find(({ name }) => name === "bot_mem_ls");

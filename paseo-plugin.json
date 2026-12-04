@@ -4,7 +4,7 @@
     "paseo": ">=0.17.5"
   },
   "name": "Paseo Bots",
-  "description": "Personal bots with native chat, memory, private Skills, schedules, and same-host task delegation.",
+  "description": "Personal bots with native chat, memory, private Skills, schedules, and event tasks.",
   "icon": "assets/icon.png",
   "build": [
     [

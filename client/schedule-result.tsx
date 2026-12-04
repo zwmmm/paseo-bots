@@ -6,7 +6,7 @@ import { Linking, View } from "react-native";
 import type { z } from "zod";
 import type { scheduledResult } from "../shared/bots";
 import { useAssistantData } from "./data";
-import { EventNotice, EventTaskEditor, useEventTasks } from "./event-tasks";
+import { EventTaskEditor, useEventTasks } from "./event-tasks";
 import { SchedulePermissionSettings } from "./schedule-agent";
 import { messages } from "./strings";
 import { Button, ModalDismiss, ModalText, UiMetrics, useUiMetrics, wrapRow } from "./ui";
@@ -41,7 +41,8 @@ function ScheduleNotice({ item: { data }, theme, host, openScreen }: Props) {
   const permission = data.state === "permission";
   const repairEvent = Boolean(eventTaskId && !permission && !runAgentId);
   const completed = data.state === "completed";
-  const color = completed ? (eventTaskId ? theme.colors.foregroundMuted : theme.colors.statusSuccess)
+  const eventTestID = eventTaskId ? "bot-event-run-receipt" : undefined;
+  const color = completed ? theme.colors.statusSuccess
     : permission ? theme.colors.statusWarning : theme.colors.statusDanger;
   const wide = width >= 440;
   const runs = useQuery({
@@ -58,7 +59,7 @@ function ScheduleNotice({ item: { data }, theme, host, openScreen }: Props) {
   const time = startedAt && new Intl.DateTimeFormat(locale, { dateStyle: "medium", timeStyle: "short" }).format(new Date(startedAt));
   const action = connected && (permission || repairEvent ? botId && task?.agent : runAgentId && runs.isSuccess && runs.data);
   const reason = data.eventConfigUnavailable ? t("eventConfigUnavailable")
-    : eventTaskId || completed ? "" : data.text.trim() || (permission ? t("schedulePermissionAction") : "");
+    : completed ? "" : data.text.trim() || (permission && !(eventTaskId && permissionStopped) ? t("schedulePermissionAction") : "");
   const markdown = completed && data.text.trim() ? data.text : "";
   const state = completed ? "scheduleRunSucceeded"
     : permission ? (permissionStopped ? "scheduleRunPermission" : "schedulePermissionRequested") : "scheduleRunFailed";
@@ -90,19 +91,13 @@ function ScheduleNotice({ item: { data }, theme, host, openScreen }: Props) {
     borderRadius: 12, borderWidth: 1, borderColor: theme.colors.border, backgroundColor: theme.colors.surface0, padding: wide ? 16 : 12,
   };
   return <>
-    {eventTaskId ? <EventNotice theme={theme} testID="bot-event-run-receipt" action={button}
-      title={t(completed ? "eventSuccessTitle" : permission ? "eventPermissionTitle" : "eventFailureTitle")}
-      icon={completed ? undefined : permission ? "CircleAlert" : "CircleX"} tone={color}>
-      {completed ? <ModalText theme={theme}>{t("eventCompleted")}</ModalText> : reason ? <ModalText theme={theme}>{reason}</ModalText> : null}
-      {permissionStopped && <>
-        <ModalText theme={theme}>{t("eventRunStopped")}</ModalText>
-        <ModalText theme={theme} muted size="caption">{t("schedulePermissionsFuture")}</ModalText>
-      </>}
-    </EventNotice> : <View onLayout={({ nativeEvent }) => setWidth(nativeEvent.layout.width)} style={card}>
+    <View testID={eventTestID} accessibilityLiveRegion={eventTaskId ? "polite" : undefined}
+      onLayout={({ nativeEvent }) => setWidth(nativeEvent.layout.width)} style={card}>
       <View style={{ ...wrapRow, columnGap: 12, rowGap: 4 }}>
-        <View style={{ ...wrapRow, minWidth: 0, maxWidth: "100%", columnGap: 12, rowGap: 4 }}>
+        <View testID={eventTestID && eventTestID + "-title"}
+          style={{ ...wrapRow, minWidth: 0, maxWidth: "100%", columnGap: 12, rowGap: 4 }}>
           <View style={{ minWidth: 0, flexShrink: 1 }}>
-            <ModalText theme={theme} strong>{data.name || t("scheduleResult")}</ModalText>
+            <ModalText theme={theme} strong>{data.name || t(eventTaskId ? "eventTaskResult" : "scheduleResult")}</ModalText>
           </View>
           <View style={{ ...wrapRow, gap: 4 }}>
             <Icon name={completed ? "CircleCheck" : permission ? "CircleAlert" : "CircleX"} size={16} color={color} />
@@ -112,14 +107,16 @@ function ScheduleNotice({ item: { data }, theme, host, openScreen }: Props) {
         {time && <View style={{ marginStart: "auto" }}><ModalText theme={theme} muted size="caption">{time}</ModalText></View>}
       </View>
       {(markdown || reason || permissionStopped || action) && <View style={{ marginTop: 12, gap: 12, flexDirection: wide ? "row" : "column" }}>
-        {(markdown || reason || permissionStopped) && <View style={{ gap: 4, minWidth: 0, ...(wide && { flex: 1 }) }}>
+        {(markdown || reason || permissionStopped) && <View testID={eventTestID && eventTestID + "-body"}
+          style={{ gap: 4, minWidth: 0, ...(wide && { flex: 1 }) }}>
           {markdown ? <Markdown>{markdown}</Markdown> : reason ? <ModalText theme={theme}>{reason}</ModalText> : null}
           {permissionStopped && <ModalText theme={theme} muted size="caption">{t("schedulePermissionsFuture")}</ModalText>}
         </View>}
-        {button && <View style={{ maxWidth: "100%", alignSelf: "flex-end", marginStart: "auto" }}>{button}</View>}
+        {button && <View testID={eventTestID && eventTestID + "-action"}
+          style={{ maxWidth: "100%", alignSelf: "flex-end", marginStart: "auto" }}>{button}</View>}
       </View>}
       {data.hubUrl && <HubActivity theme={theme} url={data.hubUrl} label={t("hubRunLink")} />}
-    </View>}
+    </View>
     {settingsOpen && connected && botId && task?.agent && <Modal open title={t(repairEvent ? "eventViewTask" : "schedulePermissions")}
       onOpenChange={(visible) => {
         if (visible) return;

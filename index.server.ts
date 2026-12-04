@@ -1608,13 +1608,15 @@ export default function contribute(server: PluginServerContext) {
             continue;
           }
           if (!run.agentId) continue;
-          const text = await readScheduleReportText(paseo.agents.ref(run.agentId).timeline).catch((error) => {
+          const text = await readScheduleReportText(paseo.agents.ref(run.agentId).timeline, null, {
+            startedAt: run.startedAt, endedAt: at,
+          }).catch((error) => {
             console.warn("Could not read scheduled report", run.id, error);
             return null;
           });
-          if (text === null && !run.output?.trim()) continue;
+          if (text === null) continue;
           recovered.push({ id, agentId: agent.id, at, data: { name: run.name, state: "completed",
-            text: text?.trim() ? text : run.output ?? "",
+            text,
             botId, scheduleId: run.scheduleId, startedAt: run.startedAt, runAgentId: run.agentId } });
         }
         if (recovered.length) {
@@ -1654,11 +1656,12 @@ export default function contribute(server: PluginServerContext) {
     if (terminal?.state === "pending") return;
     const state = run.result ?? (terminal?.state === "succeeded" ? "completed" : run.detail?.permission ? "permission" : "failed");
     const agent = paseo.agents.ref(run.agentId);
-    let text = terminal?.summary ?? (state === "failed" && run.detail?.completedTurn ? "" : run.detail?.text ?? "");
-    if (state === "completed" && !run.result && !text) {
+    let text = terminal?.summary?.trim() ? terminal.summary
+      : state === "failed" && run.detail?.completedTurn ? "" : run.detail?.text ?? "";
+    if (state === "completed" && !run.result && !text && !run.detail?.completedTurn) {
       const snapshot = (await agent.refresh())?.agent;
       if (snapshot?.status === "running" || snapshot?.activeTurn) return;
-      text = snapshot ? await readScheduleReportText(agent.timeline) : "";
+      text = snapshot ? await readScheduleReportText(agent.timeline, null, { startedAt: run.startedAt }) : "";
     }
     if (!run.result) await hubBindings.finish(run, state, text);
     const activity = binding.trigger.organizationSlug ? "/o/" + encodeURIComponent(binding.trigger.organizationSlug) + "/activity" : "/";
@@ -1742,6 +1745,7 @@ export default function contribute(server: PluginServerContext) {
       if (!report) {
         report = { id, agentId, at: new Date().toISOString(), data: {
           name: null, text: "", state: run.result, botId: bot.id, eventTaskId: run.taskId,
+          ...(run.startedAt && (runnerExists || run.result !== "failed") && { startedAt: run.startedAt }),
           ...(runnerExists && { runAgentId: run.id }),
           ...(run.configUnavailable && { eventConfigUnavailable: true }),
           ...(run.result === "permission" && { permissionStopped: true }),
@@ -1848,9 +1852,11 @@ export default function contribute(server: PluginServerContext) {
     if (execution) {
       const run = await hubBindings.run(agent.id, execution);
       if (!run || run.result) return;
-      const text = outcome.kind === "completed" ? await readScheduleReportText(paseo.agents.ref(agent.id).timeline, turnId).catch(() => "")
+      const text = outcome.kind === "completed" ? await readScheduleReportText(paseo.agents.ref(agent.id).timeline, turnId).catch(() => undefined)
         : outcome.kind === "failed" ? outcome.error.message : outcome.reason;
-      if (text) await hubBindings.observe(run, { text, completedTurn: outcome.kind === "completed" });
+      if (text !== undefined && (text || outcome.kind === "completed")) {
+        await hubBindings.observe(run, { text, completedTurn: outcome.kind === "completed" });
+      }
       return;
     }
     if (agent.metadata[EVENT_RUN_KEY] !== undefined) {
@@ -1876,23 +1882,12 @@ export default function contribute(server: PluginServerContext) {
             agent.id, scheduledStarts.get(agent.id));
           return;
         }
-        let text = await readScheduleReportText(paseo.agents.ref(agent.id).timeline, turnId).catch((error) => {
+        // Native schedule output can contain the last progress message or the activity summary.
+        const text = await readScheduleReportText(paseo.agents.ref(agent.id).timeline, turnId).catch((error) => {
           console.warn("Could not read scheduled report", run.runId, error);
-          return "";
+          return null;
         });
-        const { scheduleId } = run;
-        if (!text.trim() && scheduleId) {
-          // The host can archive the runner before the plugin can read its timeline.
-          text = await withLocalDaemon(async (client) => {
-            for (let attempt = 0; attempt < 5; attempt++) {
-              const { runs } = await client.scheduleLogs({ id: scheduleId });
-              const native = runs.find(({ id }) => id === run.runId);
-              if (!native || native.status !== "running") return native?.output ?? "";
-              await delay(150);
-            }
-            return "";
-          }).catch(() => "");
-        }
+        if (text === null) return; // Report recovery can retry after the host archives the runner.
         await deliverResult(paseo, run, agent.title, "completed", text, agent.id, scheduledStarts.get(agent.id));
       } finally {
         deliveringRuns.delete(run.runId);

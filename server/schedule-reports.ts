@@ -55,9 +55,33 @@ export async function restoreScheduleTimeline(timeline: ReportTimeline, reports:
   }
 }
 
-export async function readScheduleReportText(timeline: ReportTimeline, turnId?: string | null) {
-  const page = await timeline.refetch({ direction: "tail", limit: turnId ? 1 : 200, wholeTurns: Boolean(turnId) });
-  if (page.error) throw new Error(page.error);
-  return page.entries.flatMap(({ item, turnId: entryTurn }) =>
-    item.type === "assistant_message" && (!turnId || !entryTurn || entryTurn === turnId) ? [item.text] : []).join("\n\n");
+export async function readScheduleReportText(
+  timeline: ReportTimeline,
+  turnId?: string | null,
+  { startedAt, endedAt }: { startedAt?: string; endedAt?: string } = {},
+) {
+  if (!turnId && !startedAt) return "";
+  const options = { limit: 1, wholeTurns: true, projection: "projected" } as const;
+  let page = await timeline.refetch({ ...options, direction: "tail" });
+  for (;;) {
+    if (page.error) throw new Error(page.error);
+    const entries = page.entries.filter((entry) =>
+      (!turnId || entry.turnId === turnId) &&
+      (!startedAt || entry.timestamp >= startedAt) &&
+      (!endedAt || entry.timestamp <= endedAt));
+    if (entries.length) {
+      // The projected timeline merges message chunks, but has no assistant phase.
+      // Tool updates are folded into the start row, so compare where each item ends.
+      for (const { item } of entries.sort((a, b) => b.seqEnd - a.seqEnd)) {
+        if (item.type === "assistant_message" && item.text.trim()) return item.text;
+        if (item.type === "tool_call" || item.type === "reasoning" ||
+            item.type === "todo" || item.type === "user_message") break;
+      }
+      return "";
+    }
+    if ((!turnId && !endedAt) || !page.hasOlder || !page.startCursor ||
+        (startedAt && page.entries.every(({ timestamp }) => timestamp < startedAt))) return "";
+    page = await timeline.refetch({ ...options, direction: "before", cursor: page.startCursor });
+    if (page.reset && !page.error) throw new Error("The run timeline changed while reading its result");
+  }
 }

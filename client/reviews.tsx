@@ -1,4 +1,5 @@
 import { useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore } from "react";
+import { Modal } from "@getpaseo/plugin/client/ui";
 import { Platform, View, useWindowDimensions } from "react-native";
 import { type PluginClientContext, type PluginButtonRegistration, type PluginTimelineItemProps, useTranslation } from "@getpaseo/plugin/client";
 import { QueryClientProvider, type QueryClient } from "@tanstack/react-query";
@@ -8,15 +9,15 @@ import { BotProfileFields } from "./bot-profile-fields";
 import type { ColorValidation } from "./color-picker";
 import { assistantErrorKey, useAssistantData } from "./data";
 import { agentConfigErrorField, changedAgentConfigError } from "./review-content";
-import { ReviewPanel, reviewLabels, reviewObjectName } from "./review-panel";
+import { McpReviewContent, ReviewPanel, reviewLabels, reviewObjectName } from "./review-panel";
 import { messages } from "./strings";
-import { ModalText, UiMetrics, useFloatingMessage, wrapRow, type Theme } from "./ui";
+import { ActionBar, Button, ModalLoading, Status, ModalText, UiMetrics, useFloatingMessage, wrapRow, type Theme } from "./ui";
 import { observeChatViewport, reviewFocus } from "./web";
 
 type Resolve = "confirm" | "discard" | "retry";
 type RowProps = PluginTimelineItemProps<ReviewRow>;
 const rowLabels = {
-  pending: "reviewExpired", confirmed: "reviewConfirmed", queued: "reviewQueued", discarded: "reviewDiscarded", replaced: "reviewReplaced",
+  pending: "reviewExpired", confirmed: "reviewConfirmed", queued: "reviewQueued", discarded: "reviewDiscarded", replaced: "reviewReplaced", expired: "reviewExpired",
 } as const;
 const taskConfigErrors = new Set(["TASK_AGENT_UNAVAILABLE", "TASK_MODE_REQUIRED", "TASK_PROMPT_REQUIRED", "TASK_CADENCE_UNSUPPORTED"]);
 
@@ -138,6 +139,13 @@ export function installReviews(client: PluginClientContext, cache: QueryClient) 
             </ModalText>
           </EventNotice>;
         }
+        if (item.mcp) {
+          const label = item.state === "confirmed" ? (item.mcp.action === "delete" ? "mcpDeleted" : "mcpSaved") : rowLabels[item.state];
+          return <EventNotice key={item.id} theme={theme} testID="bot-mcp-receipt" title={t(label)}>
+            <ModalText theme={theme} muted>{item.mcp.botName} · {item.name}
+              {item.mcp.pendingReopen ? " · " + t("mcpPending") : ""}</ModalText>
+          </EventNotice>;
+        }
         const label = item.created ? "reviewCreated"
           : item.hubAction && item.state === "confirmed" ? (item.hubAction === "bind" ? "hubBound" : "hubUnbound")
           : rowLabels[item.state];
@@ -159,6 +167,7 @@ export function installReviews(client: PluginClientContext, cache: QueryClient) 
     const lastFocus = useRef<ReturnType<typeof reviewFocus>>(undefined);
     const restoreFocus = useRef<ReturnType<typeof reviewFocus>>(undefined);
     const previousId = useRef(draftId);
+    const [mcpOpen, setMcpOpen] = useState(false);
 
     useLayoutEffect(() => {
       if (anchor.current) anchors.set(scope.anchorId, anchor.current);
@@ -177,7 +186,7 @@ export function installReviews(client: PluginClientContext, cache: QueryClient) 
       onFocus={() => { lastFocus.current = reviewFocus(anchor.current); }}
       onBlur={() => { lastFocus.current = undefined; }}>
       <QueryClientProvider client={cache}>
-        <ReviewCard key={draftId} {...{ theme, host, scope, locked, client, loadDrafts, acceptReceipt }}
+        <ReviewCard key={draftId} {...{ theme, host, scope, locked, client, loadDrafts, acceptReceipt, mcpOpen, setMcpOpen }}
           id={draftId} row={draftId === row?.id ? row : undefined}
           submit={(run) => {
             const focus = reviewFocus(anchor.current);
@@ -201,9 +210,9 @@ export function installReviews(client: PluginClientContext, cache: QueryClient) 
   } };
 }
 
-function ReviewCard({ client, id, row, scope, theme, host, locked, loadDrafts, submit, acceptReceipt }: {
+function ReviewCard({ client, id, row, scope, theme, host, locked, loadDrafts, submit, acceptReceipt, mcpOpen, setMcpOpen }: {
   client: PluginClientContext; id: string; row?: ReviewRow; scope: ReviewScope; theme: Theme; host: RowProps["host"];
-  locked: boolean;
+  locked: boolean; mcpOpen: boolean; setMcpOpen(open: boolean): void;
   loadDrafts(scope: ReviewScope): Promise<{ drafts: ReviewDraft[]; error?: string }>;
   submit(run: () => Promise<boolean>): Promise<void>;
   acceptReceipt(anchor: ReviewRow): void;
@@ -297,6 +306,7 @@ function ReviewCard({ client, id, row, scope, theme, host, locked, loadDrafts, s
         }
         const next = result.drafts.find((item) => item.id === id);
         if (result.anchor) acceptReceipt(result.anchor);
+        if (active.kind === "mcp.change" && !next && !result.replacementId) setMcpOpen(false);
         setDraft(next);
         return !next;
       } catch {
@@ -319,6 +329,35 @@ function ReviewCard({ client, id, row, scope, theme, host, locked, loadDrafts, s
   const agentField = profile ? agentConfigErrorField(error) : undefined;
   const agentIssue = agentField && error && error !== "reviewExpired" ? { field: agentField, text: t(error) } : undefined;
   const errorText = loadFailed ? t("failed") : !agentIssue && error && error !== "reviewExpired" ? t(error) : "";
+  const mcp = active?.kind === "mcp.change" ? active : undefined;
+  const mcpCard = mcp ?? row?.mcp;
+  if (mcpCard || (mcpOpen && scope.conflictId === id)) {
+    const label = mcpCard && t(({ create: "mcpReviewAdd", edit: "mcpReviewEdit", delete: "mcpReviewDelete" } as const)[mcpCard.action]);
+    const confirm = mcpCard && t(({ create: "mcpConfirmAdd", edit: "mcpConfirmEdit", delete: "mcpConfirmDelete" } as const)[mcpCard.action]);
+    const disabled = locked || loading || loadFailed || error === "reviewExpired";
+    return <>
+      <EventNotice theme={theme} testID="bot-mcp-review" title={label ?? t("reviewOpen")}
+        action={<Button theme={theme} label={t("reviewViewChanges")} outline onPress={() => setMcpOpen(true)} />}>
+        <ModalText theme={theme} muted>{[mcpCard?.botName, name, t(state)].filter(Boolean).join(" · ")}</ModalText>
+      </EventNotice>
+      <Modal open={mcpOpen} title={[label, mcpCard?.botName, host.label?.trim() || host.id].filter(Boolean).join(" · ")}
+        onOpenChange={(open) => { if (!locked) setMcpOpen(open); }}>
+        <Modal.Content>
+          {loading && !mcp && <ModalLoading theme={theme} label={t("loading")} />}
+          {mcp && <McpReviewContent draft={mcp} {...{ theme, t }} />}
+          {(scope.conflictId === id || row?.conflict) && <ModalText theme={theme} muted>{t("reviewRecheck")}</ModalText>}
+          <Status theme={theme} text={error === "reviewExpired" ? t("reviewExpired") : errorText} />
+          {loadFailed ? <Button theme={theme} label={t("retry")} onPress={() => setAttempt((count) => count + 1)} />
+            : mcp && <ActionBar>
+              <Button theme={theme} label={t("reviewDiscard")} outline disabled={disabled} busy={pending === "discard"}
+                onPress={() => void resolve("discard")} />
+              <Button theme={theme} label={confirm!} primary danger={mcp.action === "delete"} disabled={disabled}
+                busy={pending === "confirm"} onPress={() => void resolve("confirm")} />
+            </ActionBar>}
+        </Modal.Content>
+      </Modal>
+    </>;
+  }
   const identity = <ModalText theme={theme} strong numberOfLines={2}>{name || t("reviewOpen")}</ModalText>;
   const status = <ModalText theme={theme} muted size="caption">{t(state)}</ModalText>;
   const action = title && <ModalText theme={theme} muted size="caption">{title}</ModalText>;

@@ -13,6 +13,7 @@ type WorkerOptions = {
   bot(botId: string): Promise<{ chatId: string | null; cwd: string; name: string } | undefined>;
   workspace(paseo: PaseoApi, cwd: string): Promise<string>;
   config(paseo: PaseoApi, cwd: string, agent: EventRun["agent"]): Promise<PaseoAgentConfig>;
+  redactError?(botId: string, message: string): Promise<string>;
   report(run: EventRun): Promise<void>;
   notify(botId: string): void;
 };
@@ -31,7 +32,7 @@ function belongs(agent: PaseoAgent, run: EventRun) {
   return agent.id === run.id && agent.metadata?.[EVENT_RUN_KEY] === run.id && agent.background;
 }
 
-export function createEventWorker({ tasks, signal, withDaemon, cancel, bot, workspace, config, report, notify }: WorkerOptions) {
+export function createEventWorker({ tasks, signal, withDaemon, cancel, bot, workspace, config, redactError = async (_botId, message) => message, report, notify }: WorkerOptions) {
   async function launch(paseo: PaseoApi, run: EventRun) {
     const owner = await bot(run.botId);
     if (!owner?.chatId) {
@@ -61,7 +62,7 @@ export function createEventWorker({ tasks, signal, withDaemon, cancel, bot, work
           clientMessageId: run.messageId, background: true, config: selected,
           title: owner.name, prompt: run.prompt, metadata: { [EVENT_RUN_KEY]: run.id },
           onEvent: ({ phase, error, outcomeUnknown }) => {
-            if (phase === "failed" && !outcomeUnknown) rejection = shortEventError(error);
+            if (phase === "failed" && !outcomeUnknown) rejection = error ?? "";
           },
         }),
         delay(30_000, undefined, { signal: AbortSignal.any([signal, waiting.signal]), ref: false }).then(() => {
@@ -70,7 +71,7 @@ export function createEventWorker({ tasks, signal, withDaemon, cancel, bot, work
       ]);
       if (handle.id !== run.id) throw new Error("EVENT_RUN_START_FAILED");
     } catch (error) {
-      if (rejection !== undefined) await tasks.finish(run.id, "failed", { failure: rejection });
+      if (rejection !== undefined) await tasks.finish(run.id, "failed", { failure: shortEventError(await redactError(run.botId, rejection)) });
       throw error;
     } finally {
       waiting.abort();
@@ -103,7 +104,7 @@ export function createEventWorker({ tasks, signal, withDaemon, cancel, bot, work
     const snapshot = turn?.agent ?? agent;
     if (snapshot.status === "initializing" || snapshot.status === "running" || snapshot.activeTurn) return;
     const observed = run.turnOutcomes?.find(({ turnId }) => turnId === turn?.id);
-    const failure = eventTurnError(turn);
+    const failure = await redactError(run.botId, eventTurnError(turn));
     if (observed) {
       await tasks.finish(run.id, observed.result, { turnId: observed.turnId, failure });
       return;
@@ -137,7 +138,8 @@ export function createEventWorker({ tasks, signal, withDaemon, cancel, bot, work
             notify(run.botId);
           } else await recover(paseo, run);
         } catch (error) {
-          if (!signal.aborted) console.warn("Could not reconcile Bot event run", run.id, error);
+          if (!signal.aborted) console.warn("Could not reconcile Bot event run", run.id,
+            await redactError(run.botId, error instanceof Error ? error.message : ""));
         }
       }
     });

@@ -8,7 +8,7 @@ Paste a public OpenBot Agent detail URL or an Octop expert ZIP URL into your Bot
 
 Start a message with `@Bot Name` and a task to delegate it to another bot on the same host. A bot can also look for a specialist by reading current delegation notes. Bots with an empty note can still receive direct mentions. Each task opens as a separate native subagent with the target bot's role, memory, private Skills, and runtime settings. Its first result returns to the original chat. Open the Subagents panel to see the task and respond to its permission requests.
 
-Paseo Bots requires Paseo 0.17.5 or later and npm on the host to fetch locked dependencies. Chat-based management and delegation require Paseo tools to be enabled in the agent session. Remote Skill imports require Git and outbound access to GitHub. Installed bots, settings, task histories, and private files belong to their respective hosts.
+Paseo Bots requires Paseo 0.19.1 or later and npm on the host to fetch locked dependencies. Chat-based management and delegation require Paseo tools to be enabled in the agent session. Remote Skill imports require Git and outbound access to GitHub. Installed bots, settings, task histories, and private files belong to their respective hosts.
 
 Manage memories, Skills, and schedules from chat or the bot's settings. Search, pin, edit, archive, or restore saved memories. Turn off memory per bot or disable automatic extraction in Chat approvals. Skill drafts show changes for review, and Skills can be imported from public GitHub repositories, skills.sh, or a folder on the host. Chat approvals control when Skill and schedule edits need confirmation. Chat proposals for bot profile changes, new schedules, or schedule permission changes always require confirmation.
 

@@ -89,6 +89,15 @@ export function useAssistantChanges() {
 
 export function assistantErrorKey(code: string) {
   switch (code) {
+    case "MCP_INVALID": return "mcpInvalid";
+    case "MCP_INVALID_URL": return "mcpUrlHint";
+    case "MCP_INVALID_COMMAND": return "mcpCommandHint";
+    case "MCP_INVALID_ARGS": return "mcpArgsHint";
+    case "MCP_CONFLICT": return "mcpConflict";
+    case "MCP_CWD_UNVERIFIED": return "mcpUnverifiedChat";
+    case "MCP_OPEN_FAILED": return "mcpOpenFailed";
+    case "MCP_REOPEN_FAILED": return "mcpReopenFailed";
+    case "MCP_PROVIDER_UNSUPPORTED": return "mcpUnsupported";
     case "EVENT_TASK_CHANGED": return "eventChanged";
     case "EVENT_RECEIVER_UNAVAILABLE": return "eventReceiverUnavailable";
     case "TRIGGER_CHANGED": return "hubNeedsReview";

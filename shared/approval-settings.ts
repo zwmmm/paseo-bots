@@ -8,6 +8,7 @@ export const approvalSettings = defineSettings({
   schema: z.object({
     approveSkillChanges: z.boolean().default(false),
     approveTaskChanges: z.boolean().default(true),
+    approveMcpChanges: z.boolean().default(true),
     autoExtractMemories: z.boolean().default(true),
   }),
 });

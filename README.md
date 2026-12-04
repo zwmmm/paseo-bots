@@ -57,7 +57,7 @@ For remote senders, forward `/bot-events/` on your HTTPS reverse proxy to the lo
 
 ## Local development
 
-Use Node.js 22 and a Paseo host running version 0.17.5 or later. Run these commands from the repository root on that host.
+Use Node.js 22 and a Paseo host running version 0.19.1 or later. Run these commands from the repository root on that host.
 
 ```sh
 npm ci

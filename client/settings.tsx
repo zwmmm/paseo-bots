@@ -5,12 +5,13 @@ import { Pressable, View } from "react-native";
 import { useAssistantData, type AssistantData } from "./data";
 import { BotProfileFields } from "./bot-profile-fields";
 import type { ColorValidation } from "./color-picker";
+import { McpSettings } from "./private-mcp";
 import { Collection } from "./collection";
 import { messages } from "./strings";
 import { ActionBar, Button, ConfirmDelete, ModalLoading, ModalState, ModalText, Status, wrapRow, useUiMetrics, type Theme } from "./ui";
 import { defaultBotColor, type Bot, type Profile } from "../shared/bots";
 
-const tabs = ["role", "memory", "skills", "tasks"] as const;
+const tabs = ["role", "memory", "skills", "mcp", "tasks"] as const;
 type HostOptions = {
   hosts: readonly PluginHostSummary[];
   currentHostId: string;
@@ -52,7 +53,8 @@ export function AssistantSettings({ theme, id, live, onClose, hostId, ...hostOpt
       </Pressable>)}
     </View>}
     {tab === "role" ? <ProfileEditor key={id ?? "new"} {...{ theme, data, onClose, hostId }} {...hostOptions} bot={details.data?.bot} />
-      : id && <Collection key={tab} {...{ theme, id, data, locale, tab, details, hostId }} />}
+      : id && (tab === "mcp" ? <McpSettings {...{ theme, id, data, hostId }} hasChat={Boolean(details.data?.bot?.agentId)} />
+      : <Collection key={tab} {...{ theme, id, data, locale, tab, details, hostId }} />)}
   </View>;
 }
 

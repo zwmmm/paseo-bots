@@ -27,10 +27,12 @@ test("only the Bot's bound or pending Agent receives its prompt and tools", asyn
     loader.deregister();
   }
   const hooks = new Map();
+  let approvalValues = { approveSkillChanges: false, approveTaskChanges: true, autoExtractMemories: false };
+  let approvalReady = true;
   const handlers = new Map();
   t.after(contribute({
     registerSettings: () => ({
-      read: async () => ({ status: "ready", values: { approveSkillChanges: false, approveTaskChanges: true, autoExtractMemories: false } }),
+      read: async () => approvalReady ? { status: "ready", values: approvalValues } : { status: "error" },
     }),
     addHook: (name, handler) => hooks.set(name, handler),
     handle: ({ name }, handler) => handlers.set(name, handler),
@@ -51,6 +53,7 @@ test("only the Bot's bound or pending Agent receives its prompt and tools", asyn
   }
   let opened;
   const reportEntries = [];
+  let mcpTurnItem = { type: "user_message", text: "Please edit my MCP server." };
   const createdWorkspaces = [];
   const workspace = { id: "wks-1", agents: { async create({ agentId, metadata }) {
     const extra = request("extra", metadata, { background: true });
@@ -83,10 +86,12 @@ test("only the Bot's bound or pending Agent receives its prompt and tools", asyn
       ref: (id) => ({
         id,
         setMetadata: async (patch) => { metadataUpdates.push({ id, patch }); },
-        refresh: async () => ({ agent: { id, cwd, workspaceId: workspace.id, background: false, parentAgentId: null, metadata } }),
+        refresh: async () => ({ agent: { id, cwd, workspaceId: workspace.id, background: false, parentAgentId: null, metadata, activeTurn: { turnId: "mcp-user-turn" } } }),
         timeline: {
           append: async (item) => { reportEntries.push({ item }); },
-          refetch: async () => ({ entries: reportEntries, hasOlder: false }),
+          refetch: async (options) => options?.projection === "projected" && options.wholeTurns
+            ? { entries: [{ item: mcpTurnItem, turnId: "mcp-user-turn" }], hasOlder: false }
+            : { entries: reportEntries, hasOlder: false },
         },
       }),
     },
@@ -144,6 +149,78 @@ test("only the Bot's bound or pending Agent receives its prompt and tools", asyn
   assert.deepEqual(createdWorkspaces, [{ kind: "directory", path: cwd, projectId: "project" }]);
   assert.ok(opened.tools.some(({ name }) => name === "bot_mem_ls"));
   assert.ok(!opened.tools.some(({ name }) => name === "bot_memory"));
+
+  await t.test("private MCP requires a trusted chat binding and keeps approval changes scoped", async () => {
+    const server = { name: "Scope example", enabled: true, connection: { type: "http", url: "http://127.0.0.1:8401/mcp" } };
+    const settings = { id: "primary", op: "mcp" };
+    assert.deepEqual((await rpc({ ...settings, change: { action: "list" } }, { paseo })).mcpServers, []);
+    const changed = await rpc({ ...settings, change: { action: "create", server } }, { paseo });
+    const [added] = changed.mcpServers;
+    assert.equal(added.version, 1);
+    const tryOpen = async (id, tags, extra = {}) => {
+      const candidate = request(id, tags, { reason: "resume", provider: "codex", mcpServers: {}, ...extra });
+      await open({ request: candidate }, { paseo });
+      return candidate;
+    };
+    for (const candidate of [
+      await tryOpen("same-cwd", {}),
+      await tryOpen("forged-tag", metadata),
+      await tryOpen("forged-event", { [EVENT_RUN_KEY]: "forged-event" }, { background: true }),
+      await tryOpen("forged-schedule", {}, { labels: { "paseo.schedule-id": "weekly", "paseo.schedule-run": "run" } }),
+      await tryOpen(opened.agentId, metadata, { purpose: "history" }),
+      await tryOpen(opened.agentId, metadata, { background: true }),
+    ]) {
+      assert.deepEqual(candidate.mcpServers, {});
+      assert.ok(!candidate.tools.some(({ name }) => name === "bot_mcp"));
+    }
+    const active = await tryOpen(opened.agentId, metadata);
+    assert.deepEqual(Object.values(active.mcpServers), [server.connection]);
+    assert.ok(!JSON.stringify(active.appendSystemPrompt).includes(server.connection.url));
+    const tool = active.tools.find(({ name }) => name === "bot_mcp");
+    const agent = { id: opened.agentId, cwd, provider: "codex", workspaceId: workspace.id, metadata, background: false };
+    const use = (change, identity = agent) => tool.execute({ change }, { agent: identity, paseo });
+    assert.equal((await use({ action: "list" }, { ...agent, id: "forged-tag" })).isError, true);
+    const secondaryLaunch = await createBefore({ request: { config: { provider: "codex", cwd },
+      metadata: {}, workspaceId: workspace.id } });
+    const secondary = await tryOpen("new-private-tab", secondaryLaunch.metadata,
+      { workspaceId: workspace.id, reason: "create" });
+    assert.deepEqual(Object.values(secondary.mcpServers), [server.connection]);
+    const secondaryTool = secondary.tools.find(({ name }) => name === "bot_mcp");
+    const secondaryContext = { paseo, agent: { ...agent, id: "new-private-tab", metadata: {} } };
+    assert.equal((await secondaryTool.execute({ change: { action: "list" } }, secondaryContext)).isError, undefined);
+    assert.equal((await secondaryTool.execute({ change: { action: "delete", id: added.id, version: 1 } },
+      secondaryContext)).text, "MCP_READ_ONLY");
+    assert.deepEqual((await tryOpen("uses-admission-twice", secondaryLaunch.metadata,
+      { workspaceId: workspace.id, reason: "create" })).mcpServers, {});
+    assert.ok(!JSON.stringify(await use({ action: "list" })).includes(server.connection.url));
+    approvalReady = false;
+    assert.equal((await use({ action: "list" })).isError, undefined);
+    assert.equal((await use({ action: "edit", id: added.id, version: 1, patch: { enabled: false } })).text, "APPROVAL_SETTINGS_INVALID");
+    approvalReady = true;
+    approvalValues = { ...approvalValues, approveMcpChanges: false };
+    mcpTurnItem = { type: "tool_call", name: "heartbeat", callId: "paseo-system:legacy-schedule" };
+    assert.equal((await use({ action: "edit", id: added.id, version: 1, patch: { enabled: false } })).text, "MCP_READ_ONLY");
+    assert.equal((await use({ action: "list" })).isError, undefined);
+    mcpTurnItem = { type: "user_message", text: "Please edit my MCP server." };
+    delete approvalValues.approveMcpChanges;
+    const offer = (await use({ action: "edit", id: added.id, version: 1, patch: { enabled: false } })).structuredContent;
+    assert.equal(offer.status, "pending_user_confirmation");
+    const review = handlers.get("assistant-reviews");
+    const confirm = (id) => review({ botId: "primary", agentId: agent.id, op: "confirm", id }, { paseo });
+    assert.equal((await rpc({ ...settings, change: { action: "list" } }, { paseo })).mcpServers[0].enabled, true);
+    await rpc({ ...settings, change: { action: "edit", id: added.id, version: 1, patch: { name: "Changed in settings" } } }, { paseo });
+    const conflict = await confirm(offer.draftId);
+    assert.ok(conflict.replacementId);
+    assert.equal(conflict.drafts[0].before.name, "Changed in settings");
+    assert.equal((await confirm(conflict.replacementId)).error, undefined);
+    assert.ok((await confirm(conflict.replacementId)).error);
+    assert.deepEqual((await tryOpen(opened.agentId, metadata)).mcpServers, {});
+    approvalValues = { ...approvalValues, approveMcpChanges: false };
+    const direct = await use({ action: "edit", id: added.id, version: 3, patch: { name: "Direct save" } });
+    assert.equal(direct.structuredContent.status, "saved");
+    assert.equal((await use({ action: "delete", id: added.id, version: 3 })).text, "MCP_CONFLICT");
+    delete approvalValues.approveMcpChanges;
+  });
 
   for (const isolated of [
     request("subagent", metadata, { labels: { "paseo.parent-agent-id": opened.agentId } }),

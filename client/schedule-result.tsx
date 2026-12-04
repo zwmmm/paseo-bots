@@ -58,8 +58,11 @@ function ScheduleNotice({ item: { data }, theme, host, openScreen }: Props) {
   const task = eventTaskId ? eventTasks.data?.find(({ id }) => id === eventTaskId) : tasks.isSuccess ? findTask() : undefined;
   const time = startedAt && new Intl.DateTimeFormat(locale, { dateStyle: "medium", timeStyle: "short" }).format(new Date(startedAt));
   const action = connected && (permission || repairEvent ? botId && task?.agent : runAgentId && runs.isSuccess && runs.data);
+  const detail = data.text.trim();
+  const diagnostic = detail === "MCP_PROVIDER_UNSUPPORTED" ? t("mcpUnsupported")
+    : detail === "MCP_RUN_FAILED" ? t("mcpRunFailed") : detail;
   const reason = data.eventConfigUnavailable ? t("eventConfigUnavailable")
-    : completed ? "" : data.text.trim() || (permission && !(eventTaskId && permissionStopped) ? t("schedulePermissionAction") : "");
+    : completed ? "" : diagnostic || (permission && !(eventTaskId && permissionStopped) ? t("schedulePermissionAction") : "");
   const markdown = completed && data.text.trim() ? data.text : "";
   const state = completed ? "scheduleRunSucceeded"
     : permission ? (permissionStopped ? "scheduleRunPermission" : "schedulePermissionRequested") : "scheduleRunFailed";

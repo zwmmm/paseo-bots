@@ -2,16 +2,26 @@ import { randomUUID } from "node:crypto";
 import { mkdir, rm } from "node:fs/promises";
 import { dirname, join } from "node:path";
 import { defaultBotColor, type Bot, type Profile } from "../shared/bots.ts";
+import type { McpConfig } from "../shared/private-mcp.ts";
 import { syncMentions } from "./bot-mentions.ts";
 import { createSerialQueue } from "./serial-queue.ts";
 import { readJson, writeJson } from "./json-file.ts";
 
 export type Assistant = Omit<Bot, "running" | "waiting"> & {
   history: string[];
+  mcpMainUnverified?: true;
+  mcpChatWorkspaceId?: string;
+  mcpSecondaryChats?: string[];
   scheduleIds?: string[];
   memories?: unknown[];
   latestEventReport?: string;
 };
+
+type StoredAssistant = Assistant & { privateMcp?: McpConfig };
+
+function publicAssistant({ privateMcp: _privateMcp, ...bot }: StoredAssistant): Assistant {
+  return bot;
+}
 
 const initial: Profile = { name: "Ally", role: "", portrait: "square", color: defaultBotColor };
 type StoredPortrait = Profile["portrait"] | "sprout" | "pebble" | "capsule";
@@ -29,26 +39,26 @@ export function newProfile(profile: Pick<Profile, "name"> & Partial<Profile>): P
   return { ...initial, portrait: "bean", ...profile };
 }
 
-function defaultBots(): Assistant[] {
+function defaultBots(): StoredAssistant[] {
   return [{ ...initial, memoryEnabled: true, id: "primary", primary: true, agentId: null, history: [] }];
 }
 
 export function createStore(root: string, seedOnRead = true) {
   const file = join(root, "assistants.json");
   const serialized = createSerialQueue();
-  const save = (bots: Assistant[], signal?: AbortSignal) => writeJson(file, bots, { indent: 2, signal });
-  async function readSaved(): Promise<Assistant[] | null> {
-    const stored = await readJson<(Omit<Assistant, "portrait"> & { portrait: StoredPortrait })[] | undefined>(file, undefined);
+  const save = (bots: StoredAssistant[], signal?: AbortSignal) => writeJson(file, bots, { indent: 2, signal });
+  async function readSaved(): Promise<StoredAssistant[] | null> {
+    const stored = await readJson<(Omit<StoredAssistant, "portrait"> & { portrait: StoredPortrait })[] | undefined>(file, undefined);
     return stored === undefined ? null : stored.map((bot) => ({ ...bot, portrait: currentPortrait(bot.portrait), memoryEnabled: bot.memoryEnabled ?? true }));
   }
-  async function read(): Promise<Assistant[]> {
+  async function read(): Promise<StoredAssistant[]> {
     const saved = await readSaved();
     if (saved || !seedOnRead) return saved ?? [];
     const bots = defaultBots();
     await save(bots);
     return bots;
   }
-  function find(bots: Assistant[], id: string) {
+  function find(bots: StoredAssistant[], id: string) {
     const bot = bots.find((item) => item.id === id);
     if (!bot) throw new Error("ASSISTANT_NOT_FOUND");
     return bot;
@@ -57,7 +67,7 @@ export function createStore(root: string, seedOnRead = true) {
   async function sync(bots: Assistant[], removed?: string) {
     await syncMentions(workspace, bots, removed).catch((error) => console.warn("Could not sync Bot mentions:", error));
   }
-  function mutate<T>(work: (bots: Assistant[]) => Promise<T> | T, mentions = false, removed?: string) {
+  function mutate<T>(work: (bots: StoredAssistant[]) => Promise<T> | T, mentions = false, removed?: string) {
     return serialized(async () => {
       const bots = await read();
       const result = await work(bots);
@@ -69,13 +79,19 @@ export function createStore(root: string, seedOnRead = true) {
     });
   }
   return {
-    snapshot: () => serialized(readSaved),
+    snapshot: () => serialized(async () => (await readSaved())?.map(publicAssistant) ?? null),
     initialize: (seedDefault: boolean) => serialized(async () => {
       if (await readSaved()) return;
       await save(seedDefault ? defaultBots() : []);
     }),
-    list: () => serialized(read),
-    get: (id: string) => serialized(async () => find(await read(), id)),
+    list: () => serialized(async () => (await read()).map(publicAssistant)),
+    get: (id: string) => serialized(async () => publicAssistant(find(await read(), id))),
+    readMcp: (id: string) => serialized(async () => find(await read(), id).privateMcp ?? { revision: 0, servers: [] }),
+    writeMcp: (id: string, revision: number, config: McpConfig) => mutate((bots) => {
+      const bot = find(bots, id);
+      if ((bot.privateMcp?.revision ?? 0) !== revision) throw new Error("MCP_CONFLICT");
+      bot.privateMcp = config;
+    }),
     workspace,
     syncMentions: () => serialized(async () => sync(await read())),
     create: (
@@ -98,20 +114,34 @@ export function createStore(root: string, seedOnRead = true) {
       await sync(bots);
       return bot;
     }),
-    update: (id: string, profile: Partial<Profile> & { memoryEnabled?: boolean }) => mutate((bots) => Object.assign(find(bots, id), profile), profile.name !== undefined),
+    update: (id: string, profile: Partial<Profile> & { memoryEnabled?: boolean }) => mutate((bots) => publicAssistant(Object.assign(find(bots, id), profile)), profile.name !== undefined),
     remove: (id: string) => mutate((bots) => {
       const bot = find(bots, id);
       bots.splice(bots.indexOf(bot), 1);
-      return bot;
+      return publicAssistant(bot);
     }, true, id),
-    bind: (id: string, agentId: string) => mutate((bots) => {
+    bind: (id: string, agentId: string, verified = true, workspaceId?: string) => mutate((bots) => {
       const bot = find(bots, id);
       if (bot.agentId && bot.agentId !== agentId) {
         bot.history.unshift(bot.agentId);
         delete bot.unread;
       }
+      if (verified) {
+        delete bot.mcpMainUnverified;
+        if (workspaceId && bot.mcpChatWorkspaceId !== workspaceId) {
+          bot.mcpChatWorkspaceId = workspaceId;
+          delete bot.mcpSecondaryChats;
+        }
+      }
+      else if (bot.agentId !== agentId) bot.mcpMainUnverified = true;
       bot.agentId = agentId;
-      return bot;
+      return publicAssistant(bot);
+    }),
+    bindSecondaryMcpChat: (id: string, agentId: string, workspaceId: string) => mutate((bots) => {
+      const bot = find(bots, id);
+      if (bot.mcpChatWorkspaceId !== workspaceId || bot.mcpMainUnverified || !bot.agentId) return false;
+      if (!bot.mcpSecondaryChats?.includes(agentId)) bot.mcpSecondaryChats = [...(bot.mcpSecondaryChats ?? []), agentId];
+      return true;
     }),
     setSchedule: (id: string, scheduleId: string, owned: boolean) => mutate((bots) => {
       const bot = find(bots, id);

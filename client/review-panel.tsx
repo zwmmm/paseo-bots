@@ -1,3 +1,4 @@
+import type { McpEntry, McpReview } from "../shared/private-mcp";
 import { useCallback, useId, useLayoutEffect, useRef, useState, type ReactNode, type Ref } from "react";
 import { AccessibilityInfo, Platform, Pressable, ScrollView, Switch, View, type ViewStyle } from "react-native";
 import { useTranslation } from "@getpaseo/plugin/client";
@@ -9,7 +10,7 @@ import { isUnattendedMode } from "../shared/task-permissions";
 import { assistantErrorKey } from "./data";
 import { ReviewTextDiff } from "./review-text-diff";
 import { messages } from "./strings";
-import { ActionBar, Button, ErrorDescription, Message, ModalLoading, ModalText, Portrait, ReviewControlReveal, Status, row, useUiMetrics, type Theme } from "./ui";
+import { ActionBar, Button, ErrorDescription, Message, ModalLoading, ModalText, Portrait, ReviewControlReveal, Status, row, wrapRow, useUiMetrics, type Theme } from "./ui";
 import { describeInvalidControl, reviewFocus } from "./web";
 
 type TextFor = ReturnType<typeof useTranslation<typeof messages.resources.en>>["t"];
@@ -28,6 +29,10 @@ const taskTitles = {
 } as const;
 
 export function reviewLabels(draft: ReviewDraft) {
+  if (draft.kind === "mcp.change") return {
+    title: ({ create: "mcpReviewAdd", edit: "mcpReviewEdit", delete: "mcpReviewDelete" } as const)[draft.action],
+    confirm: ({ create: "mcpConfirmAdd", edit: "mcpConfirmEdit", delete: "mcpConfirmDelete" } as const)[draft.action],
+  };
   if (draft.kind === "event-task.change") return {
     title: ({ create: "eventAdd", edit: "eventEdit", pause: "eventPause", resume: "eventResume", delete: "eventDelete" } as const)[draft.action],
     confirm: ({ create: "reviewConfirm", edit: "reviewConfirm", pause: "pause", resume: "resume", delete: "remove" } as const)[draft.action],
@@ -47,6 +52,7 @@ export function reviewLabels(draft: ReviewDraft) {
 }
 
 export function reviewObjectName(draft: ReviewDraft) {
+  if (draft.kind === "mcp.change") return (draft.after ?? draft.before)?.name;
   if (draft.kind === "event-task.change") return "";
   if ("skill" in draft) return draft.skill;
   if (draft.kind === "skill.manage") return draft.skills.map(({ id }) => id).join(", ");
@@ -137,6 +143,38 @@ function Comparison({ theme, t, before, after }: { theme: Theme; t: TextFor; bef
     borderWidth: 1, borderRadius: 8, borderColor: theme.colors.border, backgroundColor: theme.colors.surface0 }}>
     <View style={column}><ModalText theme={theme} muted size="caption">{t("reviewBefore")}</ModalText>{before}</View>
     <View style={column}><ModalText theme={theme} muted size="caption">{t("reviewAfter")}</ModalText>{after}</View>
+  </View>;
+}
+
+export function McpReviewContent({ draft, theme, t }: { draft: McpReview; theme: Theme; t: TextFor }) {
+  const { before, after, action } = draft;
+  const server = (after ?? before)!;
+  const transport = (entry: McpEntry) => t(entry.connection.type === "http" ? "mcpHttp" : "mcpStdio");
+  const value = (entry: McpEntry | undefined, key: "name" | "mcpTransport" | "mcpEnabled" | "mcpUrl" | "mcpCommand" | "mcpArgs") => {
+    if (!entry) return;
+    switch (key) {
+      case "name": return entry.name;
+      case "mcpTransport": return transport(entry);
+      case "mcpEnabled": return t(entry.enabled ? "mcpEnabled" : "mcpDisabled");
+      case "mcpUrl": return entry.connection.type === "http" ? entry.connection.url : undefined;
+      case "mcpCommand": return entry.connection.type === "stdio" ? entry.connection.command : undefined;
+      case "mcpArgs": return entry.connection.type === "stdio" ? JSON.stringify(entry.connection.args) : undefined;
+    }
+  };
+  return <View style={{ gap: 12, borderRadius: 8, backgroundColor: theme.colors.surface2, padding: 16 }}>
+    <View style={wrapRow}>
+      <ModalText theme={theme} strong>{server.name}</ModalText>
+      <ModalText theme={theme} muted size="caption">{transport(server)}</ModalText>
+    </View>
+    {action === "delete" ? <Field theme={theme} label={t("assistants")}><ModalText theme={theme}>{draft.botName}</ModalText></Field> :
+      (["name", "mcpTransport", "mcpUrl", "mcpCommand", "mcpArgs", "mcpEnabled"] as const).map((key) => {
+        const old = value(before, key);
+        const next = value(after, key);
+        if (action === "edit" ? old === next : key === "name" || key === "mcpTransport" || next === undefined) return null;
+        return <Field key={key} theme={theme} label={t(key)}>
+          <ModalText theme={theme}>{action === "edit" ? [old ?? "—", next ?? "—"].join(" → ") : next}</ModalText>
+        </Field>;
+      })}
   </View>;
 }
 

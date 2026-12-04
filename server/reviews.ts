@@ -1,3 +1,4 @@
+import type { McpReview } from "../shared/private-mcp.ts";
 import { randomUUID } from "node:crypto";
 import type { HubBindingPreview, Profile, ReviewDraft, SkillManagementReview, TaskChangeReview } from "../shared/bots";
 import type { EventTaskReview } from "../shared/event-tasks";
@@ -9,7 +10,7 @@ import { newProfile, type createStore } from "./store.ts";
 
 type SkillInput = { id: string; description: string; body: string };
 type ManagedReview = {
-  preview: SkillManagementReview | TaskChangeReview | HubBindingPreview | EventTaskReview;
+  preview: SkillManagementReview | TaskChangeReview | HubBindingPreview | EventTaskReview | McpReview;
   revision?: string;
   apply(): Promise<void>;
 };
@@ -17,10 +18,10 @@ export type ReviewInput = { replace?: string } & (
   | ({ kind: "bot.create"; profile: Pick<Profile, "name"> & Partial<Profile> } & BotCreation)
   | { kind: "bot.edit"; targetId: string; profile: Partial<Profile> }
   | { kind: "skill.create" | "skill.edit"; skill: SkillInput }
-  | { kind: "skill.manage" | "task.change" | "hub.binding" | "event-task.change"; target: string; prepare(): Promise<ManagedReview> }
+  | { kind: "skill.manage" | "task.change" | "hub.binding" | "event-task.change" | "mcp.change"; target: string; prepare(): Promise<ManagedReview> }
 );
 
-type ReviewResolution = { draft: ReviewDraft; replacement?: ReviewDraft; targetId?: string; pending?: ReviewDraft };
+type ReviewResolution = { draft: ReviewDraft; replacement?: ReviewDraft; targetId?: string; pending?: ReviewDraft; expired?: true };
 type ReviewOperation = "confirm" | "discard" | "retry";
 
 function profileOf({ name, role, portrait, color, delegationNote, agentConfig }: Profile): Profile {
@@ -29,6 +30,7 @@ function profileOf({ name, role, portrait, color, delegationNote, agentConfig }:
 }
 
 export function reviewName(draft: ReviewDraft) {
+  if (draft.kind === "mcp.change") return (draft.after ?? draft.before)?.name ?? "";
   if ("skill" in draft) return draft.skill;
   if (draft.kind === "event-task.change") return "";
   if (draft.kind === "skill.manage") return draft.skills.map(({ id }) => id).join(", ");
@@ -88,6 +90,7 @@ export function createReviews(store: ReturnType<typeof createStore>, root: strin
       case "task.change":
       case "hub.binding":
       case "event-task.change":
+      case "mcp.change":
         managed ??= await input.prepare();
         draft = { id, ...managed.preview };
         break;
@@ -162,7 +165,15 @@ export function createReviews(store: ReturnType<typeof createStore>, root: strin
       if (selected.length) throw new Error("REVIEW_NOT_FOUND");
       if (op === "confirm") {
         if (managed && "prepare" in input) {
-          const current = await input.prepare();
+          let current: ManagedReview;
+          try {
+            current = await input.prepare();
+          } catch (error) {
+            if (draft.kind !== "mcp.change" || !(error instanceof Error) ||
+                !["MCP_NOT_FOUND", "REVIEW_NO_CHANGES"].includes(error.message)) throw error;
+            pending.delete(id);
+            return { draft, expired: true };
+          }
           if (current.revision !== managed.revision || JSON.stringify(current.preview) !== JSON.stringify(managed.preview)) {
             const replacement = await prepare(botId, agentId, input, current, id);
             return { draft, replacement };

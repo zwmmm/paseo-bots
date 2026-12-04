@@ -1,9 +1,9 @@
 import { randomUUID } from "node:crypto";
-import { readFile, rename, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { z } from "zod";
 import type { HubTrigger } from "../shared/bots";
 import { createSerialQueue } from "./serial-queue.ts";
+import { readJson, writeJson } from "./json-file.ts";
 
 export const hubExecution = z.object({
   hubOrigin: z.url(), daemonId: z.uuid(), organizationId: z.uuid(), triggerId: z.uuid(),
@@ -24,14 +24,7 @@ type State = { bindings: HubBinding[]; runs: HubRun[] };
 export function createHubBindings(root: Promise<string>) {
   const serialize = createSerialQueue();
   const path = root.then((directory) => join(directory, "hub-bindings.json"));
-  const initial = path.then(async (file): Promise<State> => {
-    try {
-      return JSON.parse(await readFile(file, "utf8"));
-    } catch (error) {
-      if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
-      return { bindings: [], runs: [] };
-    }
-  });
+  const initial = path.then((file) => readJson<State>(file, { bindings: [], runs: [] }));
   let current: State | undefined;
   async function state() { return current ?? await initial; }
 
@@ -39,9 +32,7 @@ export function createHubBindings(root: Promise<string>) {
     return serialize(async () => {
       const next = structuredClone(await state());
       const result = update(next);
-      const file = await path;
-      await writeFile(file + ".tmp", JSON.stringify(next), { mode: 0o600 });
-      await rename(file + ".tmp", file);
+      await writeJson(await path, next);
       current = next;
       return result;
     });

@@ -1,5 +1,4 @@
 import { createHash } from "node:crypto";
-import { mkdir, readFile, rename, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 import { isDeepStrictEqual } from "node:util";
@@ -7,6 +6,7 @@ import type { PaseoAgentTimelineHandle } from "@getpaseo/client";
 import { z } from "zod";
 import { REVIEW_KIND, reviewRow, type ReviewReceipt, type ReviewRow } from "../shared/bots.ts";
 import { createSerialQueue } from "./serial-queue.ts";
+import { readJson, writeJson } from "./json-file.ts";
 
 type Chat = { id: string; timeline: Pick<PaseoAgentTimelineHandle, "append" | "refetch"> };
 const receipts = z.array(reviewRow);
@@ -19,14 +19,7 @@ export function createReviewTimeline(root: Promise<string>) {
     return join(await root, "review-timeline", id + ".json");
   }
 
-  async function read(path: string): Promise<ReviewRow[]> {
-    try {
-      return receipts.parse(JSON.parse(await readFile(path, "utf8")));
-    } catch (error) {
-      if ((error as NodeJS.ErrnoException).code === "ENOENT") return [];
-      throw error;
-    }
-  }
+  const read = async (path: string) => receipts.parse(await readJson<unknown>(path, []));
 
   function append(chat: Chat, data: ReviewRow) {
     return chat.timeline.append({ type: "plugin", id: data.id, kind: REVIEW_KIND, version: 1, data });
@@ -42,11 +35,7 @@ export function createReviewTimeline(root: Promise<string>) {
     const changes = update(rows);
     for (const row of changes) rows.set(row.id, row);
     try {
-      if (saved) {
-        await mkdir(join(await root, "review-timeline"), { recursive: true, mode: 0o700 });
-        await writeFile(path + ".tmp", JSON.stringify([...rows.values()]), { mode: 0o600 });
-        await rename(path + ".tmp", path);
-      }
+      if (saved) await writeJson(path, [...rows.values()]);
     } catch (error) {
       console.warn("Could not save review receipt", error);
     }

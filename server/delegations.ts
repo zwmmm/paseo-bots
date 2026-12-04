@@ -1,9 +1,10 @@
 import { randomUUID } from "node:crypto";
-import { mkdir, readdir, readFile, rename, writeFile } from "node:fs/promises";
+import { readdir } from "node:fs/promises";
 import { join } from "node:path";
 import type { PaseoAgentConfig, PaseoAgentTimelineHandle, PaseoApi } from "@getpaseo/client";
 import type { PluginHookEvents } from "@getpaseo/plugin/server";
 import { createSerialQueue } from "./serial-queue.ts";
+import { readJson, writeJson } from "./json-file.ts";
 
 export const DELEGATION_BOT_KEY = "personal-assistants.delegated-bot-id";
 export const DELEGATION_TASK_KEY = "personal-assistants.delegation-task-id";
@@ -92,18 +93,9 @@ export function createDelegations(root: string, stopped: () => boolean) {
   const file = (id: string) => join(directory, id + ".json");
   async function read(id: unknown): Promise<Record | undefined> {
     if (typeof id !== "string" || !taskIdPattern.test(id)) return;
-    try {
-      return JSON.parse(await readFile(file(id), "utf8"));
-    } catch (error) {
-      if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
-    }
+    return readJson<Record | undefined>(file(id), undefined);
   }
-  async function save(record: Record) {
-    await mkdir(directory, { recursive: true, mode: 0o700 });
-    const draft = file(record.taskId) + ".tmp";
-    await writeFile(draft, JSON.stringify(record), { mode: 0o600 });
-    await rename(draft, file(record.taskId));
-  }
+  const save = (record: Record) => writeJson(file(record.taskId), record);
 
   async function identity(agent: AgentIdentity) {
     const record = await read(agent.metadata?.[DELEGATION_TASK_KEY]);

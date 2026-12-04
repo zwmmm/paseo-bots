@@ -6,3 +6,15 @@ export function createSerialQueue() {
     return result;
   };
 }
+
+export function createKeyedSerialQueue<Key>() {
+  const queues = new Map<Key, ReturnType<typeof createSerialQueue>>();
+  return (key: Key) => {
+    let queue = queues.get(key);
+    if (!queue) {
+      queue = createSerialQueue();
+      queues.set(key, queue);
+    }
+    return queue;
+  };
+}

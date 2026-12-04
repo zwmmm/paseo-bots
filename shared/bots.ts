@@ -121,6 +121,28 @@ const expiresAtField = z.string().trim().max(64).refine(
   "INVALID_EXPIRES_AT",
 );
 
+export const memUpsertInput = z.object({
+  id: id.optional(),
+  revision: z.number().int().positive().optional(),
+  uri: z.string().trim().min(1).max(200).optional(),
+  category: memoryCategory,
+  l0: z.string().trim().max(200).optional(),
+  l1: z.string().trim().max(1200).optional(),
+  l2: content,
+  tags: z.array(z.string().trim().min(1).max(64)).max(10).optional(),
+  entities: z.array(z.string().trim().min(1).max(80)).max(12).optional(),
+  importance: z.number().int().min(1).max(5).optional(),
+  pinned: z.boolean().optional(),
+  expiresAt: expiresAtField.optional(),
+  mode: z.enum(["auto", "add", "update", "merge"]).optional(),
+  reason: z.string().trim().max(240).optional(),
+});
+export const memForgetInput = z.object({
+  target: z.string().trim().min(1).max(200),
+  revision: z.number().int().positive(),
+  reason: z.string().trim().max(240).optional(),
+  permanent: z.boolean().optional(),
+});
 export const memoryAction = z.discriminatedUnion("action", [
   z.object({
     action: z.literal("list"),
@@ -129,34 +151,11 @@ export const memoryAction = z.discriminatedUnion("action", [
     pinnedOnly: z.boolean().optional(),
     includeArchived: z.boolean().optional(),
   }),
-  z.object({
-    action: z.literal("save"),
-    id: id.optional(),
-    revision: z.number().int().positive().optional(),
-    category: memoryCategory.default("facts"),
-    l0: z.string().trim().max(200).optional(),
-    l1: z.string().trim().max(1200).optional(),
-    l2: content,
-    tags: z.array(z.string().trim().min(1).max(64)).max(10).optional(),
-    entities: z.array(z.string().trim().min(1).max(80)).max(12).optional(),
-    importance: z.number().int().min(1).max(5).optional(),
-    pinned: z.boolean().optional(),
-    expiresAt: expiresAtField.optional(),
-    reason: z.string().trim().max(240).optional(),
+  memUpsertInput.omit({ uri: true, mode: true }).extend({
+    action: z.literal("save"), category: memoryCategory.default("facts"),
   }),
-  z.object({
-    action: z.literal("forget"),
-    id,
-    revision: z.number().int().positive(),
-    reason: z.string().trim().max(240).optional(),
-    permanent: z.boolean().optional(),
-  }),
-  z.object({
-    action: z.literal("restore"),
-    id,
-    revision: z.number().int().positive(),
-    reason: z.string().trim().max(240).optional(),
-  }),
+  memForgetInput.omit({ target: true }).extend({ action: z.literal("forget"), id }),
+  memForgetInput.omit({ target: true, permanent: true }).extend({ action: z.literal("restore"), id }),
   z.object({ action: z.literal("reset-cache") }),
 ]);
 
@@ -179,28 +178,6 @@ export const memOverviewInput = z.object({
 export const memReadInput = z.object({
   target: z.string().trim().min(1).max(200),
   includeHistory: z.boolean().optional(),
-});
-export const memUpsertInput = z.object({
-  id: id.optional(),
-  revision: z.number().int().positive().optional(),
-  uri: z.string().trim().min(1).max(200).optional(),
-  category: memoryCategory,
-  l0: z.string().trim().max(200).optional(),
-  l1: z.string().trim().max(1200).optional(),
-  l2: content,
-  tags: z.array(z.string().trim().min(1).max(64)).max(10).optional(),
-  entities: z.array(z.string().trim().min(1).max(80)).max(12).optional(),
-  importance: z.number().int().min(1).max(5).optional(),
-  pinned: z.boolean().optional(),
-  expiresAt: expiresAtField.optional(),
-  mode: z.enum(["auto", "add", "update", "merge"]).optional(),
-  reason: z.string().trim().max(240).optional(),
-});
-export const memForgetInput = z.object({
-  target: z.string().trim().min(1).max(200),
-  revision: z.number().int().positive(),
-  reason: z.string().trim().max(240).optional(),
-  permanent: z.boolean().optional(),
 });
 const hubTrigger = z.object({
   triggerRef: z.uuid(), name: z.string(), event: z.string(), target: z.string(),

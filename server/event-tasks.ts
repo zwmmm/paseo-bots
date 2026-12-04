@@ -1,8 +1,8 @@
 import { createHash, randomBytes, randomUUID } from "node:crypto";
-import { mkdir, readFile, rename, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import type { EventTask, EventTaskMutation } from "../shared/event-tasks.ts";
 import { createSerialQueue } from "./serial-queue.ts";
+import { readJson, writeJson } from "./json-file.ts";
 
 type StoredTask = EventTask & { botId: string; secret: string };
 type ExternalEvent = { key: string; context: string };
@@ -29,23 +29,13 @@ function publicTask({ botId: _bot, secret: _secret, ...task }: StoredTask): Even
 export function createEventTasks(root: string) {
   const file = join(root, "event-tasks.json");
   const queue = createSerialQueue();
-  async function read(): Promise<State> {
-    try {
-      return JSON.parse(await readFile(file, "utf8"));
-    } catch (error) {
-      if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
-      return { tasks: [], runs: {} };
-    }
-  }
+  const read = () => readJson<State>(file, { tasks: [], runs: {} });
   function mutate<T>(update: (state: State) => T | undefined) {
     return queue(async () => {
       const state = await read();
       const result = update(state);
       if (result === undefined) return;
-      await mkdir(root, { recursive: true, mode: 0o700 });
-      const draft = file + ".tmp";
-      await writeFile(draft, JSON.stringify(state), { mode: 0o600, flush: true });
-      await rename(draft, file);
+      await writeJson(file, state, { flush: true });
       return result;
     });
   }

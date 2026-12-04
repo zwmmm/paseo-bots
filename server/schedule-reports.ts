@@ -1,8 +1,8 @@
-import { mkdir, readFile, rename, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import type { PaseoAgentTimelineHandle } from "@getpaseo/client";
 import type { z } from "zod";
 import { SCHEDULE_RESULT_KIND, type scheduledResult } from "../shared/bots.ts";
+import { readJson, writeJson } from "./json-file.ts";
 
 type ReportTimeline = Pick<PaseoAgentTimelineHandle, "append" | "refetch">;
 
@@ -14,23 +14,10 @@ export type ScheduleReport = {
 };
 
 export function createScheduleReportStore(root: string) {
-  const directory = (botId: string) => join(root, "bots", botId);
-  const file = (botId: string) => join(directory(botId), "schedule-reports.json");
+  const file = (botId: string) => join(root, "bots", botId, "schedule-reports.json");
   return {
-    async read(botId: string): Promise<ScheduleReport[]> {
-      try {
-        return JSON.parse(await readFile(file(botId), "utf8"));
-      } catch (error) {
-        if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
-        return [];
-      }
-    },
-    async write(botId: string, reports: ScheduleReport[]) {
-      await mkdir(directory(botId), { recursive: true, mode: 0o700 });
-      const draft = file(botId) + ".tmp";
-      await writeFile(draft, JSON.stringify(reports), { mode: 0o600 });
-      await rename(draft, file(botId));
-    },
+    read: (botId: string) => readJson<ScheduleReport[]>(file(botId), []),
+    write: (botId: string, reports: ScheduleReport[]) => writeJson(file(botId), reports),
   };
 }
 

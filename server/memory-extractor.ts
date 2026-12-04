@@ -1,6 +1,6 @@
 import type { PaseoApi } from "@getpaseo/client";
 import { z } from "zod";
-import { MEMORY_CATEGORIES } from "../shared/bots.ts";
+import { memUpsertInput } from "../shared/bots.ts";
 import { selectAgentConfig } from "./agent-config.ts";
 import type { createMemoryStore } from "./memory.ts";
 
@@ -8,35 +8,14 @@ export const EXTRACTOR_METADATA_KEY = "personal-assistants.memory-extractor";
 
 const TRIVIAL_ACK_RE = /^(ok|okay|好的|好|收到|谢谢|感谢|嗯|嗯嗯|行|可以|明白|没问题|thanks|thank you|got it)[。！!.\s]*$/i;
 
+const extractedMemory = memUpsertInput.omit({
+  id: true, revision: true, uri: true, mode: true, expiresAt: true, pinned: true,
+});
+const targetId = z.string().trim().min(1).max(160);
 const operationSchema = z.discriminatedUnion("action", [
-  z.object({
-    action: z.literal("add"),
-    category: z.enum(MEMORY_CATEGORIES),
-    l0: z.string().trim().min(1).max(200),
-    l1: z.string().trim().max(1200).optional(),
-    l2: z.string().trim().min(1).max(32_000),
-    tags: z.array(z.string().trim().min(1).max(64)).max(10).optional(),
-    entities: z.array(z.string().trim().min(1).max(80)).max(12).optional(),
-    importance: z.number().int().min(1).max(5).optional(),
-    reason: z.string().trim().max(240).optional(),
-  }),
-  z.object({
-    action: z.enum(["update", "merge"]),
-    targetId: z.string().trim().min(1).max(160),
-    category: z.enum(MEMORY_CATEGORIES),
-    l0: z.string().trim().max(200).optional(),
-    l1: z.string().trim().max(1200).optional(),
-    l2: z.string().trim().min(1).max(32_000),
-    tags: z.array(z.string().trim().min(1).max(64)).max(10).optional(),
-    entities: z.array(z.string().trim().min(1).max(80)).max(12).optional(),
-    importance: z.number().int().min(1).max(5).optional(),
-    reason: z.string().trim().max(240).optional(),
-  }),
-  z.object({
-    action: z.literal("forget"),
-    targetId: z.string().trim().min(1).max(160),
-    reason: z.string().trim().max(240).optional(),
-  }),
+  extractedMemory.extend({ action: z.literal("add"), l0: z.string().trim().min(1).max(200) }),
+  extractedMemory.extend({ action: z.enum(["update", "merge"]), targetId }),
+  z.object({ action: z.literal("forget"), targetId, reason: extractedMemory.shape.reason }),
   z.object({ action: z.literal("noop") }),
 ]);
 
@@ -86,16 +65,13 @@ export async function extractTurnMemories(input: {
   });
   if (skipExtraction) return false;
 
-  const userText = turnEntries
-    .filter((entry) => entry.item.type === "user_message")
-    .map((entry) => itemText(entry.item as { text?: string }))
+  const turnText = (type: "user_message" | "assistant_message") => turnEntries
+    .filter(({ item }) => item.type === type)
+    .map(({ item }) => itemText(item as { text?: string }))
     .filter(Boolean)
     .join("\n");
-  const assistantText = turnEntries
-    .filter((entry) => entry.item.type === "assistant_message")
-    .map((entry) => itemText(entry.item as { text?: string }))
-    .filter(Boolean)
-    .join("\n");
+  const userText = turnText("user_message");
+  const assistantText = turnText("assistant_message");
 
   if (!userText || userText.length < 4 || TRIVIAL_ACK_RE.test(userText)) return false;
 
@@ -151,41 +127,19 @@ export async function extractTurnMemories(input: {
   for (const op of parsed.operations) {
     if (op.action === "noop") continue;
     try {
+      const reason = op.reason ?? "auto-extracted";
       if (op.action === "add") {
-        const result = await memory.upsert(botId, {
-          category: op.category,
-          l0: op.l0,
-          l1: op.l1,
-          l2: op.l2,
-          tags: op.tags,
-          entities: op.entities,
-          importance: op.importance,
-          mode: "auto",
-          reason: op.reason ?? "auto-extracted",
-        }, "bot");
+        const result = await memory.upsert(botId, { ...op, mode: "auto", reason }, "bot");
         if (result.status === "applied") changed = true;
         continue;
       }
       const revision = preLlmRevisions.get(op.targetId);
       if (!revision) continue;
       if (op.action === "forget") {
-        await memory.forget(botId, { target: op.targetId, revision, reason: op.reason ?? "auto-extracted" }, "bot");
-        changed = true;
-        continue;
+        await memory.forget(botId, { target: op.targetId, revision, reason }, "bot");
+      } else {
+        await memory.upsert(botId, { ...op, id: op.targetId, revision, mode: op.action, reason }, "bot");
       }
-      await memory.upsert(botId, {
-        id: op.targetId,
-        revision,
-        category: op.category,
-        l0: op.l0,
-        l1: op.l1,
-        l2: op.l2,
-        tags: op.tags,
-        entities: op.entities,
-        importance: op.importance,
-        mode: op.action,
-        reason: op.reason ?? "auto-extracted",
-      }, "bot");
       changed = true;
     } catch {
       // Skip individual conflicted/missing targets so remaining operations still apply.

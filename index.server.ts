@@ -27,7 +27,7 @@ import { appendScheduleReport, createScheduleReportStore, readScheduleReportText
 import { createReviews, reviewName, type ReviewInput } from "./server/reviews";
 import { BotCreationTaskError } from "./server/bot-creation";
 import { createReviewTimeline } from "./server/review-timeline";
-import { createSerialQueue } from "./server/serial-queue";
+import { createKeyedSerialQueue, createSerialQueue } from "./server/serial-queue";
 import { approvalSettings } from "./shared/approval-settings";
 import { createHubBindings, hubExecution, type HubExecution, type HubRun } from "./server/hub-bindings";
 import { listHubTriggers, readHubExecutionResult, readHubKey } from "./server/hub-triggers";
@@ -110,15 +110,7 @@ export default function contribute(server: PluginServerContext) {
   let watchingScheduleFailures = false;
   let restoredOpenChats = false;
   let legacyProjectCleanup: Promise<void> | undefined;
-  const extractionQueues = new Map<string, ReturnType<typeof createSerialQueue>>();
-  function extractionQueue(botId: string) {
-    let queue = extractionQueues.get(botId);
-    if (!queue) {
-      queue = createSerialQueue();
-      extractionQueues.set(botId, queue);
-    }
-    return queue;
-  }
+  const extractionQueue = createKeyedSerialQueue<string>();
   const delegations = dataPath.then((path) => createDelegations(path, () => lifetime.signal.aborted));
   const synchronizeMentions = () => ready.then((store) => store.syncMentions());
   async function profileConfigCwd(botId?: string) {
@@ -1091,28 +1083,23 @@ export default function contribute(server: PluginServerContext) {
           case "memory": {
             const memory = await memoriesReady;
             const change = input.change;
+            if (change.action === "list") return { memories: await memory.listEntries(bot.id, change) };
             switch (change.action) {
-              case "list": return { memories: await memory.listEntries(bot.id, change) };
-              case "save": {
+              case "save":
                 await memory.upsert(bot.id, { ...change, mode: change.id ? "update" : "add" }, "user");
-                notify({ id: bot.id, area: "details" });
-                return { memories: await memory.listEntries(bot.id, { includeArchived: true }) };
-              }
-              case "forget": {
-                await memory.forget(bot.id, { target: change.id, revision: change.revision, reason: change.reason, permanent: change.permanent }, "user");
-                notify({ id: bot.id, area: "details" });
-                return { memories: await memory.listEntries(bot.id, { includeArchived: true }) };
-              }
-              case "restore": {
-                await memory.restore(bot.id, { id: change.id, revision: change.revision, reason: change.reason }, "user");
-                notify({ id: bot.id, area: "details" });
-                return { memories: await memory.listEntries(bot.id, { includeArchived: true }) };
-              }
-              case "reset-cache": {
+                break;
+              case "forget":
+                await memory.forget(bot.id, { ...change, target: change.id }, "user");
+                break;
+              case "restore":
+                await memory.restore(bot.id, change, "user");
+                break;
+              case "reset-cache":
                 await memory.resetCache(bot.id);
-                return { memories: await memory.listEntries(bot.id, { includeArchived: true }) };
-              }
+                break;
             }
+            if (change.action !== "reset-cache") notify({ id: bot.id, area: "details" });
+            return { memories: await memory.listEntries(bot.id, { includeArchived: true }) };
           }
           case "skills": return { skills: await manageSkills(bot.id, input.change, "user") };
           case "tasks": {
@@ -1196,20 +1183,21 @@ export default function contribute(server: PluginServerContext) {
     name: string, description: string, input: Schema,
     execute: (bot: Assistant, value: z.output<Schema>, paseo: Paseo, agentId: string, workspaceId: string | null,
       identity: AgentIdentity, signal: AbortSignal) => Promise<unknown>,
-    queued = true,
+    { queued = true, readOnly = false, structuredOnly = false } = {},
   ) {
     return defineAgentTool({
       name, description, input,
       execute: (value, { agent, paseo, signal }) => {
         const work = async () => {
           try {
-            if (trustedHubExecution(agent)) throw new Error("BOT_EXECUTION_UNAVAILABLE");
+            if (!readOnly && trustedHubExecution(agent)) throw new Error("BOT_EXECUTION_UNAVAILABLE");
             const store = await ready;
-            const bot = await resolveBotForAgent(store, await store.list(), agent);
+            const run = readOnly ? runners.get(agent.id) ?? await eventRunFor(agent) : undefined;
+            const bot = run ? await store.get(run.botId) : await resolveBotForAgent(store, await store.list(), agent);
             if (!bot) throw new Error(typeof agent.metadata[BOT_METADATA_KEY] === "string" ? "AGENT_NOT_FOUND" : "ASSISTANT_NOT_FOUND");
             if (name.startsWith("bot_mem_") && !bot.memoryEnabled) throw new Error("MEMORY_DISABLED");
             const result = await execute(bot, value, paseo, agent.id, agent.workspaceId, agent, signal);
-            return { text: JSON.stringify(result), structuredContent: result };
+            return structuredOnly ? { structuredContent: result } : { text: JSON.stringify(result), structuredContent: result };
           } catch (error) {
             return { isError: true, text: errorCode(error) };
           }
@@ -1225,37 +1213,15 @@ export default function contribute(server: PluginServerContext) {
     return state.values[key];
   }
 
-  function readBotTool<Schema extends z.ZodType>(
-    name: string, description: string, input: Schema,
-    execute: (bot: Assistant, value: z.output<Schema>) => Promise<unknown>,
-  ) {
-    return defineAgentTool({
-      name, description, input,
-      execute: (value, { agent }) => serialized(async () => {
-        try {
-          const store = await ready;
-          const run = runners.get(agent.id) ?? await eventRunFor(agent);
-          const bot = run ? await store.get(run.botId) : await resolveBotForAgent(store, await store.list(), agent);
-          if (!bot) throw new Error(typeof agent.metadata[BOT_METADATA_KEY] === "string" ? "AGENT_NOT_FOUND" : "ASSISTANT_NOT_FOUND");
-          if (name.startsWith("bot_mem_") && !bot.memoryEnabled) throw new Error("MEMORY_DISABLED");
-          const result = await execute(bot, value);
-          return { text: JSON.stringify(result), structuredContent: result };
-        } catch (error) {
-          return { isError: true, text: errorCode(error) };
-        }
-      }),
-    });
-  }
-
   const readMemoryTools = [
-    readBotTool("bot_mem_ls", "Browse memory categories (preferences, facts, events, experience, rules) and L0 summaries, or list active entries under one category.",
-      memLsInput, async (bot, value) => ({ role: bot.role, ...(await (await memoriesReady).ls(bot.id, value)) })),
-    readBotTool("bot_mem_search", "Search structured memories with hybrid keyword, bigram, tag, entity, importance, and recency ranking. Returns L0 (or L1) matches.",
-      memSearchInput, async (bot, value) => (await memoriesReady).search(bot.id, value)),
-    readBotTool("bot_mem_overview", "Read L1 structured overviews for a category or specific memory IDs/URIs before loading full L2 details.",
-      memOverviewInput, async (bot, value) => (await memoriesReady).overview(bot.id, value)),
-    readBotTool("bot_mem_read", "Read the full L2 content, metadata, and optional change history for one memory by id or mem:// URI.",
-      memReadInput, async (bot, value) => (await memoriesReady).read(bot.id, value)),
+    botTool("bot_mem_ls", "Browse memory categories (preferences, facts, events, experience, rules) and L0 summaries, or list active entries under one category.",
+      memLsInput, async (bot, value) => ({ role: bot.role, ...(await (await memoriesReady).ls(bot.id, value)) }), { readOnly: true }),
+    botTool("bot_mem_search", "Search structured memories with hybrid keyword, bigram, tag, entity, importance, and recency ranking. Returns L0 (or L1) matches.",
+      memSearchInput, async (bot, value) => (await memoriesReady).search(bot.id, value), { readOnly: true }),
+    botTool("bot_mem_overview", "Read L1 structured overviews for a category or specific memory IDs/URIs before loading full L2 details.",
+      memOverviewInput, async (bot, value) => (await memoriesReady).overview(bot.id, value), { readOnly: true }),
+    botTool("bot_mem_read", "Read the full L2 content, metadata, and optional change history for one memory by id or mem:// URI.",
+      memReadInput, async (bot, value) => (await memoriesReady).read(bot.id, value), { readOnly: true }),
   ];
 
   const tools = [
@@ -1299,7 +1265,7 @@ export default function contribute(server: PluginServerContext) {
       z.object({ link: z.string().min(1).max(2048) }), async (bot, { link }, _paseo, agentId, workspaceId, identity, signal) => {
         if (!workspaceId || identity.background || identity.parentAgentId) throw new Error("AGENT_NOT_FOUND");
         return imports.stage({ botId: bot.id, agentId }, link, signal);
-      }, false),
+      }, { queued: false }),
     botTool("bot_create", `Propose one new independent Bot for user confirmation. Use memoryEnabled=false when the user explicitly requests only the current conversation context, or memoryEnabled=true when they explicitly want saved memories enabled. The user can change this in the draft. You may include private skills (id, description, body) and tasks (name, prompt, cron, timezone, agent with provider). Use bot_tasks permission_modes to check whether agent.modeId is required. Tasks are unselected until the user selects them on the card. For marketplace imports pass importRef, the adapted role, Skill IDs with adapted bodies, and real Routine overrides by sourceIndex. Keep imported Skill metadata and resources. If task timing, time zone or a required execution permission is missing, ask the user and revise the same card with replace. Never turn examples into tasks, infer permissions or run tasks on creation. Report the proposal as pending. ${importDelegationGuidance}`,
       botCreate, async (bot, { replace, importRef, skills, tasks, ...profile }, paseo, agentId, workspaceId, identity) => {
         if (importRef && (identity.background || identity.parentAgentId)) throw new Error("AGENT_NOT_FOUND");
@@ -1431,25 +1397,12 @@ export default function contribute(server: PluginServerContext) {
         return { status: "applied" };
       }),
   ];
-  const readBotSkill = defineAgentTool({
-    name: "bot_read_skill",
-    description: "List this Bot's enabled Skills, or read one by id. For a task addressed to another Bot with a leading @BotName, use bot_delegate to let that Bot access its own Skills.",
-    input: z.object({ id: skillId.optional() }),
-    async execute({ id }, { agent }) {
-      return serialized(async () => {
-        try {
-          const store = await ready;
-          const run = runners.get(agent.id) ?? await eventRunFor(agent);
-          const bot = run ? await store.get(run.botId) : await resolveBotForAgent(store, await store.list(), agent);
-          if (!bot) throw new Error(typeof agent.metadata[BOT_METADATA_KEY] === "string" ? "AGENT_NOT_FOUND" : "ASSISTANT_NOT_FOUND");
-          const skills = createSkills(store.workspace(bot.id));
-          return { structuredContent: id ? await skills.readEnabled(id) : { skills: await skills.available() } };
-        } catch (error) {
-          return { isError: true, text: errorCode(error) };
-        }
-      });
-    },
-  });
+  const readBotSkill = botTool("bot_read_skill",
+    "List this Bot's enabled Skills, or read one by id. For a task addressed to another Bot with a leading @BotName, use bot_delegate to let that Bot access its own Skills.",
+    z.object({ id: skillId.optional() }), async (bot, { id }) => {
+      const skills = createSkills((await ready).workspace(bot.id));
+      return id ? skills.readEnabled(id) : { skills: await skills.available() };
+    }, { readOnly: true, structuredOnly: true });
   server.addHook("agent.create.before", async ({ request }, context) => {
     if (request.config.internal || typeof request.metadata?.[EXTRACTOR_METADATA_KEY] === "string" || request.metadata?.[DELEGATION_TASK_KEY] || request.metadata?.[EVENT_RUN_KEY]) return;
     // Hub's launch environment can exclude a session from implicit Bot membership.

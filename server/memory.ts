@@ -1,9 +1,10 @@
 import { createHash, randomUUID } from "node:crypto";
-import { mkdir, readFile, rename, rm, writeFile } from "node:fs/promises";
+import { readFile, rm } from "node:fs/promises";
 import { join } from "node:path";
 import { MEMORY_CATEGORIES, type Memory, type MemoryCategory, type MemoryHistoryItem } from "../shared/bots.ts";
-import { createSerialQueue } from "./serial-queue.ts";
+import { createKeyedSerialQueue } from "./serial-queue.ts";
 import type { Assistant } from "./store.ts";
+import { readJson, writeJson } from "./json-file.ts";
 
 export interface MemoryCacheCategory {
   category: MemoryCategory;
@@ -194,15 +195,7 @@ function buildCache(entries: Memory[]): MemoryCache {
 }
 
 export function createMemoryStore(root: string, legacyStore?: StoreReader) {
-  const queues = new Map<string, ReturnType<typeof createSerialQueue>>();
-  function queueFor(botId: string) {
-    let queue = queues.get(botId);
-    if (!queue) {
-      queue = createSerialQueue();
-      queues.set(botId, queue);
-    }
-    return queue;
-  }
+  const queueFor = createKeyedSerialQueue<string>();
 
   function botDir(botId: string) {
     return join(root, "bots", botId);
@@ -212,13 +205,6 @@ export function createMemoryStore(root: string, legacyStore?: StoreReader) {
   }
   function cacheFile(botId: string) {
     return join(botDir(botId), "memory-cache.json");
-  }
-
-  async function writeAtomic(path: string, data: unknown) {
-    await mkdir(join(path, ".."), { recursive: true, mode: 0o700 });
-    const tmp = path + ".tmp";
-    await writeFile(tmp, JSON.stringify(data, null, 2), { mode: 0o600 });
-    await rename(tmp, path);
   }
 
   async function migrateLegacy(botId: string): Promise<Memory[]> {
@@ -261,22 +247,18 @@ export function createMemoryStore(root: string, legacyStore?: StoreReader) {
         history: [{ revision, action: "add", by: source, at: updatedAt, reason: "migrated" }],
       });
     }
-    if (entries.length) await writeAtomic(memoriesFile(botId), entries);
+    if (entries.length) await writeJson(memoriesFile(botId), entries, { indent: 2 });
     return entries;
   }
 
-  async function readEntries(botId: string): Promise<Memory[]> {
-    try {
-      return JSON.parse(await readFile(memoriesFile(botId), "utf8")) as Memory[];
-    } catch (error) {
-      if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
-      return migrateLegacy(botId);
-    }
+  async function readEntries(botId: string) {
+    const entries = await readJson<Memory[] | undefined>(memoriesFile(botId), undefined);
+    return entries === undefined ? migrateLegacy(botId) : entries;
   }
 
   async function saveEntries(botId: string, entries: Memory[]) {
-    await writeAtomic(memoriesFile(botId), entries);
-    await writeAtomic(cacheFile(botId), buildCache(entries));
+    await writeJson(memoriesFile(botId), entries, { indent: 2 });
+    await writeJson(cacheFile(botId), buildCache(entries), { indent: 2 });
   }
 
   async function ensureCache(botId: string, entries: Memory[]): Promise<MemoryCache> {
@@ -288,7 +270,7 @@ export function createMemoryStore(root: string, legacyStore?: StoreReader) {
       // Fall through to rebuild cache on missing or invalid file.
     }
     const rebuilt = buildCache(entries);
-    await writeAtomic(cacheFile(botId), rebuilt);
+    await writeJson(cacheFile(botId), rebuilt, { indent: 2 });
     return rebuilt;
   }
 
@@ -366,6 +348,26 @@ export function createMemoryStore(root: string, legacyStore?: StoreReader) {
 
     scored.sort((a, b) => b.score - a.score || b.entry.importance - a.entry.importance);
     return scored;
+  }
+
+  type MemoryAuthor = MemoryHistoryItem["by"];
+
+  function checkRevision(entry: Memory, revision?: number) {
+    if (entry.revision !== revision) throw new Error("MEMORY_CONFLICT");
+  }
+
+  async function setArchived(botId: string, entries: Memory[], index: number,
+    action: "forget" | "restore", by: MemoryAuthor, reason?: string,
+  ) {
+    const previous = entries[index];
+    const revision = previous.revision + 1;
+    const at = new Date().toISOString();
+    const archived = action === "forget";
+    const entry = { ...previous, archived, pinned: archived ? false : previous.pinned, revision, updatedAt: at,
+      history: appendHistory(previous.history, { revision, action, by, at, reason }) };
+    entries[index] = entry;
+    await saveEntries(botId, entries);
+    return entry;
   }
 
   return {
@@ -478,7 +480,7 @@ export function createMemoryStore(root: string, legacyStore?: StoreReader) {
         accessCount: entries[index].accessCount + 1,
       };
       entries[index] = updated;
-      await writeAtomic(memoriesFile(botId), entries);
+      await writeJson(memoriesFile(botId), entries, { indent: 2 });
       const { history, ...rest } = updated;
       return { entry: input.includeHistory ? updated : { ...rest, history: [] as MemoryHistoryItem[] } };
     }),
@@ -498,7 +500,7 @@ export function createMemoryStore(root: string, legacyStore?: StoreReader) {
       expiresAt?: string;
       mode?: "auto" | "add" | "update" | "merge";
       reason?: string;
-    }, by: "bot" | "user" | "system" = "user"): Promise<UpsertResult> => queueFor(botId)(async () => {
+    }, by: MemoryAuthor = "user"): Promise<UpsertResult> => queueFor(botId)(async () => {
       const entries = await readEntries(botId);
       const now = new Date().toISOString();
       const mode = input.mode ?? "auto";
@@ -516,7 +518,7 @@ export function createMemoryStore(root: string, legacyStore?: StoreReader) {
         const index = entries.findIndex((item) => item.id === input.id);
         if (index === -1) throw new Error("MEMORY_NOT_FOUND");
         const previous = entries[index];
-        if (previous.revision !== input.revision) throw new Error("MEMORY_CONFLICT");
+        checkRevision(previous, input.revision);
         const nextRevision = previous.revision + 1;
         const l0 = deriveL0(input.l2, input.l0);
         const l1 = deriveL1(input.l2, input.l1);
@@ -617,64 +619,28 @@ export function createMemoryStore(root: string, legacyStore?: StoreReader) {
       return { status: "applied", entry };
     }),
 
-    forget: (botId: string, input: { target: string; revision: number; reason?: string; permanent?: boolean }, by: "bot" | "user" | "system" = "user") =>
+    forget: (botId: string, input: { target: string; revision: number; reason?: string; permanent?: boolean }, by: MemoryAuthor = "user") =>
       queueFor(botId)(async () => {
         const entries = await readEntries(botId);
         const index = entries.findIndex((item) => item.id === input.target || item.uri === input.target);
         if (index === -1) throw new Error("MEMORY_NOT_FOUND");
-        const previous = entries[index];
-        if (previous.revision !== input.revision) throw new Error("MEMORY_CONFLICT");
+        checkRevision(entries[index], input.revision);
         if (input.permanent) {
           entries.splice(index, 1);
           await saveEntries(botId, entries);
           return { deleted: true as const };
         }
-        const now = new Date().toISOString();
-        const nextRevision = previous.revision + 1;
-        const updated: Memory = {
-          ...previous,
-          archived: true,
-          pinned: false,
-          revision: nextRevision,
-          updatedAt: now,
-          history: appendHistory(previous.history, {
-            revision: nextRevision,
-            action: "forget",
-            by,
-            at: now,
-            reason: input.reason,
-          }),
-        };
-        entries[index] = updated;
-        await saveEntries(botId, entries);
-        return { deleted: false as const, entry: updated };
+        const entry = await setArchived(botId, entries, index, "forget", by, input.reason);
+        return { deleted: false as const, entry };
       }),
 
-    restore: (botId: string, input: { id: string; revision: number; reason?: string }, by: "bot" | "user" | "system" = "user") =>
+    restore: (botId: string, input: { id: string; revision: number; reason?: string }, by: MemoryAuthor = "user") =>
       queueFor(botId)(async () => {
         const entries = await readEntries(botId);
         const index = entries.findIndex((item) => item.id === input.id);
         if (index === -1) throw new Error("MEMORY_NOT_FOUND");
-        const previous = entries[index];
-        if (previous.revision !== input.revision) throw new Error("MEMORY_CONFLICT");
-        const now = new Date().toISOString();
-        const nextRevision = previous.revision + 1;
-        const updated: Memory = {
-          ...previous,
-          archived: false,
-          revision: nextRevision,
-          updatedAt: now,
-          history: appendHistory(previous.history, {
-            revision: nextRevision,
-            action: "restore",
-            by,
-            at: now,
-            reason: input.reason,
-          }),
-        };
-        entries[index] = updated;
-        await saveEntries(botId, entries);
-        return updated;
+        checkRevision(entries[index], input.revision);
+        return setArchived(botId, entries, index, "restore", by, input.reason);
       }),
 
     resetCache: (botId: string) => queueFor(botId)(async () => {

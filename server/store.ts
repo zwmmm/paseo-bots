@@ -1,9 +1,10 @@
 import { randomUUID } from "node:crypto";
-import { mkdir, readFile, rename, rm, writeFile } from "node:fs/promises";
+import { mkdir, rm } from "node:fs/promises";
 import { dirname, join } from "node:path";
 import { defaultBotColor, type Bot, type Profile } from "../shared/bots.ts";
 import { syncMentions } from "./bot-mentions.ts";
 import { createSerialQueue } from "./serial-queue.ts";
+import { readJson, writeJson } from "./json-file.ts";
 
 export type Assistant = Omit<Bot, "running" | "waiting"> & {
   history: string[];
@@ -35,25 +36,10 @@ function defaultBots(): Assistant[] {
 export function createStore(root: string, seedOnRead = true) {
   const file = join(root, "assistants.json");
   const serialized = createSerialQueue();
-  async function save(bots: Assistant[], signal?: AbortSignal) {
-    await mkdir(root, { recursive: true, mode: 0o700 });
-    const draft = file + ".tmp";
-    try {
-      await writeFile(draft, JSON.stringify(bots, null, 2), { mode: 0o600, signal });
-      signal?.throwIfAborted();
-      await rename(draft, file);
-    } finally {
-      await rm(draft, { force: true }).catch(() => {});
-    }
-  }
+  const save = (bots: Assistant[], signal?: AbortSignal) => writeJson(file, bots, { indent: 2, signal });
   async function readSaved(): Promise<Assistant[] | null> {
-    try {
-      const stored = JSON.parse(await readFile(file, "utf8")) as (Omit<Assistant, "portrait"> & { portrait: StoredPortrait })[];
-      return stored.map((bot) => ({ ...bot, portrait: currentPortrait(bot.portrait), memoryEnabled: bot.memoryEnabled ?? true }));
-    } catch (error) {
-      if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
-      return null;
-    }
+    const stored = await readJson<(Omit<Assistant, "portrait"> & { portrait: StoredPortrait })[] | undefined>(file, undefined);
+    return stored === undefined ? null : stored.map((bot) => ({ ...bot, portrait: currentPortrait(bot.portrait), memoryEnabled: bot.memoryEnabled ?? true }));
   }
   async function read(): Promise<Assistant[]> {
     const saved = await readSaved();

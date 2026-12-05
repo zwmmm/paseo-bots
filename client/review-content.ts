@@ -1,5 +1,21 @@
 import { diffLines } from "diff";
+import { isMap, isScalar, parseDocument } from "yaml";
 import type { BotAgentConfig } from "../shared/bots";
+import { skillFrontMatter } from "../shared/skill-markdown.ts";
+
+export function skillMarkdownPreview(markdown: string): { body: string; metadata?: [string, string][] | string } {
+  const header = skillFrontMatter.exec(markdown);
+  if (!header) return { body: markdown };
+  const body = markdown.slice(header[0].length);
+  const { contents, errors } = parseDocument(header[1]);
+  if (errors.length || !isMap(contents)) return { body, metadata: header[1] };
+  const fields: [string, string][] = [];
+  for (const { key, value } of contents.items) {
+    if (!isScalar(key) || typeof key.value !== "string") return { body, metadata: header[1] };
+    fields.push([key.value, String((isScalar(value) ? value.value : value) ?? "")]);
+  }
+  return { body, metadata: fields };
+}
 
 const agentErrorFields = {
   botAgentUnavailable: "provider",

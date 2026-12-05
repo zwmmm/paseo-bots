@@ -31,3 +31,18 @@ test("edits show signed line changes and omit unchanged sections", async () => {
     { kind: "add", text: "Add next steps." },
   ]);
 });
+
+test("Skill preview separates YAML metadata from Markdown instructions", async () => {
+  const { skillMarkdownPreview } = await import("../client/review-content.ts");
+  const markdown = "# Weekly review\r\n\r\n- Check today's items.\r\n---\r\n";
+  assert.deepEqual(skillMarkdownPreview(
+    "---\r\n{ name: weekly, description: Review weekly items, license: MIT }\r\n---\r\n" + markdown,
+  ), {
+    metadata: [["name", "weekly"], ["description", "Review weekly items"], ["license", "MIT"]],
+    body: markdown,
+  });
+  assert.deepEqual(skillMarkdownPreview(markdown), { body: markdown });
+  assert.deepEqual(skillMarkdownPreview("---\nname: [\n---\n# Instructions"), {
+    metadata: "name: [", body: "# Instructions",
+  });
+});

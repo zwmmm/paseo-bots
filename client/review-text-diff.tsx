@@ -2,7 +2,7 @@ import { useMemo, useState, type ReactNode } from "react";
 import { Text, View } from "react-native";
 import { useTranslation } from "@getpaseo/plugin/client";
 import { Markdown } from "@getpaseo/plugin/client/ui";
-import { textDiff } from "./review-content";
+import { skillMarkdownPreview, textDiff } from "./review-content";
 import { messages } from "./strings";
 import { Button, ModalText, row, useUiMetrics, type Theme } from "./ui";
 
@@ -14,17 +14,31 @@ export function ReviewDiffCard({ theme, title, preview, markdown, children }: {
   const { border, surface0 } = theme.colors;
   const action = t(showPreview ? "reviewViewChanges" : markdown ? "reviewMarkdownPreview" : "preview");
   return <View style={{ borderWidth: 1, borderColor: border, borderRadius: 8, backgroundColor: surface0, overflow: "hidden" }}>
-    <View style={{ ...row, paddingLeft: 12, paddingRight: 4, paddingVertical: preview === undefined ? 8 : 0,
+    <View style={{ ...row, paddingLeft: 12, paddingVertical: preview === undefined ? 8 : 0,
       borderBottomWidth: 1, borderColor: border }}>
       <View style={{ flex: 1, minWidth: 0 }}>
         <ModalText theme={theme} muted size="caption">{title}</ModalText>
       </View>
-      {preview !== undefined && <View style={{ flexShrink: 0 }}>
-        <Button theme={theme} quiet label={action} accessibleLabel={t("reviewDiffAction", { action, field: title })}
+      {preview !== undefined && <View style={{ flexShrink: 0, padding: 8 }}>
+        <Button theme={theme} quiet compact label={action} accessibleLabel={t("reviewDiffAction", { action, field: title })}
           onPress={() => setShowPreview((current) => !current)} />
       </View>}
     </View>
     {showPreview ? <View style={{ padding: 12 }}>{preview}</View> : children}
+  </View>;
+}
+
+function SkillMarkdownPreview({ theme, content }: { theme: Theme; content: string }) {
+  const { body, metadata } = skillMarkdownPreview(content);
+  return <View style={{ gap: 12 }}>
+    {typeof metadata === "string" ? <ModalText theme={theme} muted size="caption">{metadata}</ModalText>
+      : !!metadata?.length && <View style={{ gap: 6, padding: 8, borderRadius: 6, backgroundColor: theme.colors.surface1 }}>
+        {metadata.map(([key, value]) => <View key={key} style={{ ...row, alignItems: "flex-start" }}>
+          <View style={{ width: "32%" }}><ModalText theme={theme} muted size="caption">{key}</ModalText></View>
+          <View style={{ flex: 1, minWidth: 0 }}><ModalText theme={theme} size="caption">{value}</ModalText></View>
+        </View>)}
+      </View>}
+    {!!body.trim() && <Markdown>{body}</Markdown>}
   </View>;
 }
 
@@ -40,7 +54,7 @@ export function ReviewTextDiff({ before, after, theme, title, testID, markdown }
     fontSize, lineHeight: Math.ceil(fontSize * 1.5),
   };
 
-  const preview = markdown ? <Markdown>{after}</Markdown> : <ModalText theme={theme}>{after || "—"}</ModalText>;
+  const preview = markdown ? <SkillMarkdownPreview theme={theme} content={after} /> : <ModalText theme={theme}>{after || "—"}</ModalText>;
   return <ReviewDiffCard {...{ theme, title, markdown }} preview={rows === null ? undefined : preview}>
     {rows === null ? <View style={{ padding: 12 }}>{preview}</View> :
       <View testID={testID}>

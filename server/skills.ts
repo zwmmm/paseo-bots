@@ -4,6 +4,7 @@ import { basename, dirname, isAbsolute, join, relative, sep } from "node:path";
 import { execCommand } from "@getpaseo/plugin/server";
 import { parseDocument } from "yaml";
 import type { Skill, SkillManagementChange, SkillManagementReview } from "../shared/bots";
+import { skillFrontMatter } from "../shared/skill-markdown.ts";
 import { isWindowsDeviceName } from "./windows-filenames.ts";
 
 const validName = /^[a-z0-9]+(?:-[a-z0-9]+)*$/;
@@ -40,10 +41,8 @@ async function exists(path: string) {
   }
 }
 
-const frontMatter = /^---\r?\n([\s\S]*?)\r?\n---(?:\r?\n|$)/;
-
 function metadata(markdown: string) {
-  const header = frontMatter.exec(markdown);
+  const header = skillFrontMatter.exec(markdown);
   const document = parseDocument(header?.[1] ?? "{}");
   const field = (key: string) => {
     const value = document.get(key);
@@ -254,7 +253,7 @@ export function createSkills(workspace: string, protectedRoot?: string) {
         if (body !== undefined) {
           const file = join(stage, skill.id, "SKILL.md");
           const original = await readFile(file, "utf8");
-          const header = frontMatter.exec(original)?.[0];
+          const header = skillFrontMatter.exec(original)?.[0];
           if (!header) throw new Error("INVALID_SKILL_SOURCE");
           await writeFile(file, header + (header.endsWith("\n") ? "\n" : "\n\n") + body + "\n");
         }

@@ -150,5 +150,6 @@ export function McpSettings({ theme, data, id, hostId, hasChat }: {
         outline busy={busy} onPress={() => void change({ action: "reopen" })} />}
     </View>}
     {error && !(state === "failed" && error === "mcpReopenFailed") && <Status theme={theme} text={t(error)} />}
+    <Muted theme={theme}>{t("mcpStandaloneScheduleNote")}</Muted>
   </View>;
 }

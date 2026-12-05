@@ -9,6 +9,7 @@ export const botMarkets = [
 export const messages = defineTranslations({ resources: {
   en: {
     mcp: "MCP", mcpTitle: "Private MCP", mcpEmpty: "No MCP servers configured", mcpAdd: "Add server",
+    mcpStandaloneScheduleNote: "Private MCP is not loaded when a standalone scheduled task starts a new session.",
     mcpEdit: "Edit server", mcpDelete: "Delete server", mcpDeleteTitle: "Delete this MCP server?",
     mcpHttp: "Streamable HTTP", mcpStdio: "stdio", mcpTransport: "Transport", mcpEnabled: "Enabled", mcpDisabled: "Disabled",
     mcpNamePlaceholder: "Documentation", mcpUrl: "Server address", mcpUrlHint: "Use HTTPS or a loopback address, without credentials, query strings, or fragments.",
@@ -208,6 +209,7 @@ export const messages = defineTranslations({ resources: {
   },
   "zh-CN": {
     mcp: "MCP", mcpTitle: "私有 MCP", mcpEmpty: "尚未配置 MCP 服务器", mcpAdd: "添加服务器",
+    mcpStandaloneScheduleNote: "独立定时任务启动新会话时不会加载私有 MCP。",
     mcpEdit: "编辑服务器", mcpDelete: "删除服务器", mcpDeleteTitle: "删除此 MCP 服务器？",
     mcpHttp: "Streamable HTTP", mcpStdio: "stdio", mcpTransport: "连接类型", mcpEnabled: "启用", mcpDisabled: "已停用",
     mcpNamePlaceholder: "资料检索", mcpUrl: "服务器地址", mcpUrlHint: "使用不含凭据、查询参数或片段的 HTTPS 或本机回环地址。",

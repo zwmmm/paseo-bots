@@ -1,5 +1,4 @@
 import { useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore } from "react";
-import { Modal } from "@getpaseo/plugin/client/ui";
 import { Platform, View, useWindowDimensions } from "react-native";
 import { type PluginClientContext, type PluginButtonRegistration, type PluginTimelineItemProps, useTranslation } from "@getpaseo/plugin/client";
 import { QueryClientProvider, type QueryClient } from "@tanstack/react-query";
@@ -9,10 +8,11 @@ import { BotProfileFields } from "./bot-profile-fields";
 import type { ColorValidation } from "./color-picker";
 import { assistantErrorKey, useAssistantData } from "./data";
 import { agentConfigErrorField, changedAgentConfigError } from "./review-content";
+import { McpReviewDialog } from "./mcp-review-dialog";
 import { McpReviewContent, ReviewPanel, reviewLabels, reviewObjectName } from "./review-panel";
 import { messages } from "./strings";
 import { ActionBar, Button, ModalLoading, Status, ModalText, UiMetrics, useFloatingMessage, wrapRow, type Theme } from "./ui";
-import { observeChatViewport, reviewFocus } from "./web";
+import { focusFirstControl, observeChatViewport, reviewFocus } from "./web";
 
 type Resolve = "confirm" | "discard" | "retry";
 type RowProps = PluginTimelineItemProps<ReviewRow>;
@@ -222,6 +222,14 @@ function ReviewCard({ client, id, row, scope, theme, host, locked, loadDrafts, s
   const showError = useFloatingMessage();
   const { height } = useWindowDimensions();
   const card = useRef<View>(null);
+  const mcpNotice = useRef<View>(null);
+  const restoreMcpFocus = useRef(false);
+  useLayoutEffect(() => {
+    if (!mcpOpen && restoreMcpFocus.current) {
+      restoreMcpFocus.current = false;
+      focusFirstControl(mcpNotice.current);
+    }
+  }, [mcpOpen]);
   const [viewport, setViewport] = useState<number>();
   useEffect(() => observeChatViewport(card.current, setViewport), []);
   const maxHeight = Math.floor((Platform.OS === "web" ? viewport ?? height : height) * 0.72);
@@ -336,26 +344,33 @@ function ReviewCard({ client, id, row, scope, theme, host, locked, loadDrafts, s
     const confirm = mcpCard && t(({ create: "mcpConfirmAdd", edit: "mcpConfirmEdit", delete: "mcpConfirmDelete" } as const)[mcpCard.action]);
     const disabled = locked || loading || loadFailed || error === "reviewExpired";
     return <>
-      <EventNotice theme={theme} testID="bot-mcp-review" title={label ?? t("reviewOpen")}
-        action={<Button theme={theme} label={t("reviewViewChanges")} outline onPress={() => setMcpOpen(true)} />}>
-        <ModalText theme={theme} muted>{[mcpCard?.botName, name, t(state)].filter(Boolean).join(" · ")}</ModalText>
-      </EventNotice>
-      <Modal open={mcpOpen} title={[label, mcpCard?.botName, host.label?.trim() || host.id].filter(Boolean).join(" · ")}
-        onOpenChange={(open) => { if (!locked) setMcpOpen(open); }}>
-        <Modal.Content>
-          {loading && !mcp && <ModalLoading theme={theme} label={t("loading")} />}
-          {mcp && <McpReviewContent draft={mcp} {...{ theme, t }} />}
-          {(scope.conflictId === id || row?.conflict) && <ModalText theme={theme} muted>{t("reviewRecheck")}</ModalText>}
-          <Status theme={theme} text={error === "reviewExpired" ? t("reviewExpired") : errorText} />
-          {loadFailed ? <Button theme={theme} label={t("retry")} onPress={() => setAttempt((count) => count + 1)} />
-            : mcp && <ActionBar>
-              <Button theme={theme} label={t("reviewDiscard")} outline disabled={disabled} busy={pending === "discard"}
-                onPress={() => void resolve("discard")} />
-              <Button theme={theme} label={confirm!} primary danger={mcp.action === "delete"} disabled={disabled}
-                busy={pending === "confirm"} onPress={() => void resolve("confirm")} />
-            </ActionBar>}
-        </Modal.Content>
-      </Modal>
+      <View ref={mcpNotice}>
+        <EventNotice theme={theme} testID="bot-mcp-review" title={label ?? t("reviewOpen")}
+          action={<Button theme={theme} label={t("reviewViewChanges")} outline onPress={() => setMcpOpen(true)} />}>
+          <ModalText theme={theme} muted>{[mcpCard?.botName, name, t(state)].filter(Boolean).join(" · ")}</ModalText>
+        </EventNotice>
+      </View>
+      <McpReviewDialog open={mcpOpen} title={label ?? t("reviewOpen")}
+        owner={[mcpCard?.botName, host.label?.trim() || host.id].filter(Boolean).join(" · ")}
+        closeLabel={t("mcpReviewClose")} theme={theme} onClose={() => {
+          if (locked) return;
+          restoreMcpFocus.current = true;
+          setMcpOpen(false);
+        }}>
+        {loading && !mcp && <ModalLoading theme={theme} label={t("loading")} />}
+        {mcp && <McpReviewContent draft={mcp} {...{ theme, t }} />}
+        {mcp && (scope.conflictId === id || row?.conflict) && <View accessibilityLiveRegion="polite">
+          <ModalText theme={theme}>{t("mcpReviewRecheck")}</ModalText>
+        </View>}
+        <Status theme={theme} text={error === "reviewExpired" ? t("reviewExpired") : errorText} />
+        {loadFailed ? <Button theme={theme} label={t("retry")} onPress={() => setAttempt((count) => count + 1)} />
+          : mcp && <ActionBar>
+            <Button theme={theme} label={t("reviewDiscard")} outline disabled={disabled} busy={pending === "discard"}
+              onPress={() => void resolve("discard")} />
+            <Button theme={theme} label={confirm!} primary danger={mcp.action === "delete"} disabled={disabled}
+              busy={pending === "confirm"} onPress={() => void resolve("confirm")} />
+          </ActionBar>}
+      </McpReviewDialog>
     </>;
   }
   const identity = <ModalText theme={theme} strong numberOfLines={2}>{name || t("reviewOpen")}</ModalText>;

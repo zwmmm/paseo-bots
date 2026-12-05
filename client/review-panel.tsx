@@ -5,6 +5,7 @@ import { useTranslation } from "@getpaseo/plugin/client";
 import { Icon, Markdown, SettingsRow, SettingsSwitch } from "@getpaseo/plugin/client/ui";
 import type { HubBindingPreview, NewBotSkill, NewBotTaskReview, Profile, ReviewDraft, SkillManagementReview, TaskChangeReview } from "../shared/bots";
 import { agentConfigSummary } from "./bot-agent-settings";
+import { readableMuted } from "./colors";
 import { EventFieldGroup, EventFieldRow, EventReadField, eventLabel, eventSourceLabel } from "./event-tasks";
 import { isUnattendedMode } from "../shared/task-permissions";
 import { assistantErrorKey } from "./data";
@@ -149,6 +150,8 @@ function Comparison({ theme, t, before, after }: { theme: Theme; t: TextFor; bef
 export function McpReviewContent({ draft, theme, t }: { draft: McpReview; theme: Theme; t: TextFor }) {
   const { before, after, action } = draft;
   const server = (after ?? before)!;
+  const connectionKey = server.connection.type === "http" ? "mcpUrl" : "mcpCommand";
+  const { foregroundMuted, foreground, surface2 } = theme.colors;
   const transport = (entry: McpEntry) => t(entry.connection.type === "http" ? "mcpHttp" : "mcpStdio");
   const value = (entry: McpEntry | undefined, key: "name" | "mcpTransport" | "mcpEnabled" | "mcpUrl" | "mcpCommand" | "mcpArgs") => {
     if (!entry) return;
@@ -161,19 +164,20 @@ export function McpReviewContent({ draft, theme, t }: { draft: McpReview; theme:
       case "mcpArgs": return entry.connection.type === "stdio" ? JSON.stringify(entry.connection.args) : undefined;
     }
   };
-  return <View style={{ gap: 12, borderRadius: 8, backgroundColor: theme.colors.surface2, padding: 16 }}>
-    <View style={wrapRow}>
-      <ModalText theme={theme} strong>{server.name}</ModalText>
-      <ModalText theme={theme} muted size="caption">{transport(server)}</ModalText>
+  return <View style={{ gap: 12, borderRadius: 8, backgroundColor: surface2, padding: 16 }}>
+    <View style={row}>
+      <View style={{ flexShrink: 1, minWidth: 0 }}><ModalText theme={theme} strong>{server.name}</ModalText></View>
+      <ModalText theme={theme} color={readableMuted(foregroundMuted, foreground, surface2)} size="caption">{transport(server)}</ModalText>
     </View>
-    {action === "delete" ? <Field theme={theme} label={t("assistants")}><ModalText theme={theme}>{draft.botName}</ModalText></Field> :
-      (["name", "mcpTransport", "mcpUrl", "mcpCommand", "mcpArgs", "mcpEnabled"] as const).map((key) => {
+    {(action === "delete" ? [connectionKey] as const : ["name", "mcpTransport", "mcpUrl", "mcpCommand", "mcpArgs", "mcpEnabled"] as const)
+      .map((key) => {
         const old = value(before, key);
         const next = value(after, key);
-        if (action === "edit" ? old === next : key === "name" || key === "mcpTransport" || next === undefined) return null;
-        return <Field key={key} theme={theme} label={t(key)}>
-          <ModalText theme={theme}>{action === "edit" ? [old ?? "—", next ?? "—"].join(" → ") : next}</ModalText>
-        </Field>;
+        if (action === "edit" && old === next) return null;
+        if (action === "create" && (key === "name" || key === "mcpTransport" || next === undefined)) return null;
+        return <EventReadField key={key} theme={theme} label={t(key)}>
+          <ModalText theme={theme}>{action === "edit" ? [old ?? "—", next ?? "—"].join(" → ") : next ?? old}</ModalText>
+        </EventReadField>;
       })}
   </View>;
 }

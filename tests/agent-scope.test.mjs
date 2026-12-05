@@ -163,28 +163,27 @@ test("only the Bot's bound or pending Agent receives its prompt and tools", asyn
   assert.ok(newTab.appendSystemPrompt?.length);
 
   await t.test("ordinary and Bot chats can delegate through their own Agent identity", async () => {
-    const { bot: target } = await rpc({ op: "create", profile: { name: "审阅助手", delegationNote: "Check references." } }, { paseo });
+    const { bot: target } = await rpc({ op: "create", profile: { name: "审阅助手", role: "Private role", delegationNote: "Check references." } }, { paseo });
     const search = handlers.get("bot-delegation-targets");
     const { items } = await search({ query: "REFERENCES" }, { paseo });
     assert.deepEqual(items.map(({ id, title, text, subtitle }) => ({ id, title, text, subtitle })),
       [{ id: target.id, title: "@审阅助手", text: "Paseo Bots delegation target: @审阅助手.bot", subtitle: "Check references." }]);
     const agent = { id: "new-tab-agent", workspaceId: "wks-1", parentAgentId: null, cwd, background: false, metadata };
     const list = newTab.tools.find(({ name }) => name === "bot_list");
-    assert.ok((await list.execute({}, { agent, paseo })).structuredContent.bots.some(({ id }) => id === target.id));
     assert.ok(newTab.tools.some(({ name }) => name === "bot_delegation_status"));
     const project = join(home, "project");
     const ordinary = { ...agent, id: "ordinary", workspaceId: "project-workspace", cwd: project, metadata: {} };
     const plain = request(ordinary.id, {}, { workspaceId: ordinary.workspaceId, cwd: project, reason: "refresh" });
     await open({ request: plain }, { paseo });
-    assert.deepEqual(plain.tools.map(({ name }) => name), ["bot_delegate"]);
-    const [delegate] = plain.tools;
+    assert.deepEqual(plain.tools.map(({ name }) => name), ["bot_delegate", "bot_list", "bot_delegation_status"]);
+    const [delegate, directory, status] = plain.tools;
     const launched = [];
     let archivedAt;
     const daemon = {
       ...paseo,
       agents: { ref: (id) => ({
         refresh: async () => ({ agent: id === ordinary.id ? { ...ordinary, archivedAt } :
-          id === agent.id ? agent : launched.find((item) => item.agentId === id)?.identity }),
+          id === agent.id ? agent : id === "another-ordinary" ? { ...ordinary, id } : launched.find((item) => item.agentId === id)?.identity }),
       }) },
       workspaces: { ...paseo.workspaces, ref: (id) => ({
         id, agents: { create: async (optionsForChild) => {
@@ -196,6 +195,12 @@ test("only the Bot's bound or pending Agent receives its prompt and tools", asyn
       }), create: async () => ({ id: "target-workspace" }) },
     };
     const context = { agent: ordinary, paseo: daemon, signal: new AbortController().signal };
+    assert.ok((await list.execute({}, { ...context, agent })).structuredContent.bots.some(({ id }) => id === target.id));
+    const candidates = (await directory.execute({}, context)).structuredContent.bots;
+    assert.deepEqual(candidates.find(({ name }) => name === "审阅助手"), {
+      name: "审阅助手", target: "@审阅助手.bot", delegationNote: "Check references.",
+    });
+    assert.ok(candidates.some(({ name }) => name === "Ally"));
     for (const input of [{ target: "@审阅助手", task: "review" }, { target: "＠审阅助手.bot", task: "review" },
       { target: "@审阅助手.BOT", task: "review" }, { target: "@审阅助手.bot", task: " " }]) {
       assert.equal((await delegate.execute(input, context)).isError, true);
@@ -203,15 +208,21 @@ test("only the Bot's bound or pending Agent receives its prompt and tools", asyn
     assert.equal((await delegate.execute({ target: "@Missing.bot", task: "review" }, context)).text, "BOT_DELEGATION_TARGET_NOT_FOUND");
     archivedAt = "2026-12-05T00:00:00Z";
     assert.equal((await delegate.execute({ target: "@审阅助手.bot", task: "review" }, context)).text, "BOT_DELEGATION_SOURCE_UNAVAILABLE");
+    assert.equal((await directory.execute({}, context)).text, "BOT_DELEGATION_SOURCE_UNAVAILABLE");
     archivedAt = undefined;
     assert.equal(launched.length, 0);
-    const result = await delegate.execute({ target: "@审阅助手.bot", task: "Review appendix only." }, context);
+    const result = await delegate.execute({ target: "审阅助手", task: "Review appendix only." }, context);
     assert.equal(result.structuredContent.status, "started", result.text);
     assert.equal(launched.length, 1);
     assert.deepEqual(launched[0].parent, { serverId: "self", agentId: ordinary.id });
     assert.equal(launched[0].prompt, "Review appendix only.");
     assert.equal(launched[0].metadata["personal-assistants.delegated-bot-id"], target.id);
     assert.equal(Object.hasOwn(launched[0], "attachments"), false);
+    const taskId = result.structuredContent.taskId;
+    const ownStatus = await status.execute({ taskId }, context);
+    assert.equal(ownStatus.structuredContent.agentId, launched[0].agentId);
+    const otherContext = { ...context, agent: { ...ordinary, id: "another-ordinary" } };
+    assert.equal((await status.execute({ taskId }, otherContext)).text, "BOT_DELEGATION_NOT_FOUND");
     const retry = await delegate.execute({ retryTaskId: result.structuredContent.taskId }, context);
     assert.deepEqual(retry.structuredContent, result.structuredContent);
     assert.equal(launched.length, 1);

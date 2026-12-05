@@ -1,126 +1,63 @@
-import { useQuery } from "@tanstack/react-query";
-import { useComposer, useRpc, useTranslation, type PluginComposerItemProps, type PluginTimelineItemProps } from "@getpaseo/plugin/client";
+import { useComposer, useComposers, useTranslation, type PluginComposer, type PluginComposerItemProps, type PluginTimelineItemProps } from "@getpaseo/plugin/client";
+import { Icon, useToast } from "@getpaseo/plugin/client/ui";
+import { useEffect, useRef } from "react";
 import type { z } from "zod";
-import { Icon, Modal } from "@getpaseo/plugin/client/ui";
-import { useState } from "react";
-import { Pressable, View, type PressableStateCallbackType } from "react-native";
+import { View } from "react-native";
 import { BOT_METADATA_KEY } from "../shared/bots";
-import { botDelegationSearch, changeDraftDelegation, DELEGATION_BOT_KEY, DELEGATION_SELECTION_KEY, delegationPrefix, delegationSelection, delegationStarted, draftDelegationPrefix } from "../shared/delegation";
+import { BOT_DELEGATION_ATTACHMENT, DELEGATION_BOT_KEY, DELEGATION_SELECTION_KEY, delegationSelection,
+  delegationStarted, syncDelegationDraft } from "../shared/delegation";
 import { messages } from "./strings";
-import { Button, Input, ModalLoading, ModalText, Status, UiMetrics, row, useUiMetrics, wrapRow } from "./ui";
+import { Button, ModalText, UiMetrics, row, wrapRow } from "./ui";
 
-export function DelegationComposerItem(props: PluginComposerItemProps) {
+export function DelegationComposerItem({ layout }: PluginComposerItemProps) {
   const composer = useComposer();
-  if (composer.context !== "agent") return null;
-  return <UiMetrics compact={props.layout.compact || props.layout.platform !== "web"}>
-    <DelegationComposer {...props} composer={composer} />
-  </UiMetrics>;
+  return !layout.compact && layout.platform === "web" ? <SyncDelegationAttachment composer={composer} /> : null;
 }
 
-function DelegationComposer({ composer, theme, host, layout }: PluginComposerItemProps & { composer: ReturnType<typeof useComposer> }) {
+export function CompactDelegationComposer() {
+  const [composer] = useComposers({ focused: true });
+  return composer ? <SyncDelegationAttachment composer={composer} /> : null;
+}
+
+function SyncDelegationAttachment({ composer }: { composer: PluginComposer }) {
   const { t } = useTranslation(messages);
-  const { target } = useUiMetrics();
-  const queryTargets = useRpc(botDelegationSearch);
-  const [open, setOpen] = useState(false);
-  const [filter, setFilter] = useState("");
-  const [conflict, setConflict] = useState(false);
-  const [selected, setSelected] = useState<z.infer<typeof delegationSelection>>();
-  const [selecting, setSelecting] = useState(false);
-  const [selectionError, setSelectionError] = useState(false);
-  const identity = composer.agent.metadata[DELEGATION_BOT_KEY] ?? composer.agent.metadata[BOT_METADATA_KEY];
-  const ownerId = typeof identity === "string" ? identity : undefined;
-  const { data, isPending, isError, refetch } = useQuery({
-    queryKey: ["bot-delegation-targets", host.id, ownerId],
-    queryFn: () => queryTargets({ hostId: host.id, ownerId }),
-    enabled: open, retry: false, staleTime: 0,
-  });
-  const choices = data?.targets ?? [];
-  const remembered = selected ?? delegationSelection.safeParse(composer.agent.metadata[DELEGATION_SELECTION_KEY]).data;
-  const prefix = draftDelegationPrefix(composer.prompt, [...choices.map(({ name }) => name), ...(remembered ? [remembered.name] : [])]);
-  const active = remembered && prefix === delegationPrefix(remembered.name) ? remembered.name : undefined;
-  const emptyTask = active && !composer.prompt.slice(prefix?.length).trim();
-  const search = filter.trim().toLocaleLowerCase();
-  const visible = choices.filter(({ name, note }) => (name + " " + note).toLocaleLowerCase().includes(search));
+  const toast = useToast();
+  const previous = useRef<z.infer<typeof delegationSelection> | undefined>(undefined);
 
-  function close() {
-    setOpen(false);
-    setConflict(false);
-    setSelectionError(false);
-    setFilter("");
-  }
+  useEffect(() => {
+    const ownerId = composer.agent.metadata[DELEGATION_BOT_KEY] ?? composer.agent.metadata[BOT_METADATA_KEY];
+    const recorded = delegationSelection.safeParse(composer.agent.metadata[DELEGATION_SELECTION_KEY]).data;
+    const selections = composer.attachments.flatMap(({ sourceId, item }) => {
+      if (sourceId !== BOT_DELEGATION_ATTACHMENT) return [];
+      if (composer.context !== "agent" || ownerId === item.id) {
+        composer.removeAttachment({ sourceId, itemId: item.id });
+        toast.error(t(composer.context !== "agent" ? "delegationExistingChat" : "delegationSelf"));
+        return [];
+      }
+      return [{ id: item.id, name: item.title.slice(1) }];
+    });
+    const last = previous.current?.id === recorded?.id ? previous.current : undefined;
+    const selected = selections.at(-1);
+    if (selected && selected.id === previous.current?.id && selections.length === 1) return;
+    if (!selected && !last) return;
 
-  function focus() {
-    requestAnimationFrame(() => void composer.focus().catch(() => undefined));
-  }
-
-  async function select(selection: z.infer<typeof delegationSelection>) {
-    const draft = changeDraftDelegation(composer.prompt, prefix, Boolean(active), selection.name);
-    if (draft === undefined) {
-      setConflict(true);
+    const update = syncDelegationDraft(composer.prompt, selected ? previous.current ?? recorded : last, selections);
+    for (const itemId of update.remove) composer.removeAttachment({ sourceId: BOT_DELEGATION_ATTACHMENT, itemId });
+    if (!("prompt" in update) || update.prompt === undefined) {
+      toast.error(t("delegationConflict"));
       return;
     }
-    setSelecting(true);
-    setSelectionError(false);
-    try {
-      await composer.setMetadata({ [DELEGATION_SELECTION_KEY]: selection });
-      if (draft !== composer.prompt) composer.setPrompt(draft);
-      setSelected(selection);
-      close();
-      focus();
-    } catch {
-      setSelectionError(true);
-    } finally {
-      setSelecting(false);
+    previous.current = selected;
+    if (update.prompt !== composer.prompt) composer.setPrompt(update.prompt);
+    if (selected && selected.id !== recorded?.id) {
+      void composer.setMetadata({ [DELEGATION_SELECTION_KEY]: selected }).catch(() => toast.error(t("delegationUnavailable")));
     }
-  }
-
-  function remove() {
-    const draft = changeDraftDelegation(composer.prompt, prefix, Boolean(active));
-    if (draft === undefined) return;
-    composer.setPrompt(draft);
-    focus();
-  }
-
-  const picker = open && <>
-    <Input theme={theme} autoFocus value={filter} onChangeText={setFilter}
-      placeholder={t("delegationSearch")} accessibilityLabel={t("delegationSearch")} />
-    {conflict && <Status theme={theme} text={t("delegationConflict")} />}
-    {selectionError && <Status theme={theme} text={t("delegationUnavailable")} />}
-    {isPending ? <ModalLoading theme={theme} label={t("loading")} /> : isError ? <>
-      <Status theme={theme} text={t("delegationUnavailable")} />
-      <Button theme={theme} label={t("delegationRetry")} onPress={() => void refetch()} />
-    </> : !visible.length ? <ModalText theme={theme} muted>{t("delegationEmpty")}</ModalText>
-      : visible.map(({ id, name, note, ambiguous }) => <Pressable key={id}
-        accessibilityRole="button" accessibilityLabel={name + (ambiguous ? " · " + id.slice(0, 8) : "")}
-        disabled={ambiguous || selecting} accessibilityState={{ disabled: ambiguous || selecting }} onPress={() => void select({ id, name })}
-        style={({ pressed, hovered }: PressableStateCallbackType & { hovered?: boolean }) => ({ minHeight: target, justifyContent: "center", borderRadius: 6, padding: 8,
-          backgroundColor: pressed || hovered ? theme.colors.surface2 : theme.colors.surface0 })}>
-        <ModalText theme={theme} strong muted={ambiguous}>{name}{ambiguous ? " · " + id.slice(0, 8) : ""}</ModalText>
-        {(ambiguous || note) && <ModalText theme={theme} muted size="caption">{ambiguous ? t("delegationDuplicate") : note}</ModalText>}
-      </Pressable>)}
-  </>;
-
-  return <>
-    {active ? <View style={{ maxWidth: 178 }}><View style={{ ...row, maxWidth: 178, borderRadius: 8, borderWidth: 1,
-      borderColor: theme.colors.border, backgroundColor: theme.colors.surface2, paddingStart: 8, gap: 6 }}>
-      <Pressable onPress={() => open ? close() : setOpen(true)} accessibilityRole="button" accessibilityLabel={t("delegationTargetName", { name: active })}
-        style={{ ...row, flexShrink: 1, gap: 6, minHeight: target }}>
-        <Icon name="Bot" size={16} color={theme.colors.foregroundMuted} />
-        <View style={{ minWidth: 0, flexShrink: 1 }}>
-          <ModalText theme={theme} numberOfLines={1}>@{active}</ModalText>
-          <ModalText theme={theme} size="caption" muted>{t("delegationTarget")}</ModalText>
-        </View>
-      </Pressable>
-      <Button theme={theme} label={t("delegationRemove", { name: active })} icon="X" iconOnly onPress={remove} />
-    </View>{emptyTask && <ModalText theme={theme} muted size="caption">{t("delegationTaskRequired")}</ModalText>}</View> : <Button theme={theme} label={t("delegationAdd")} icon="Bot" quiet onPress={() => open ? close() : setOpen(true)} />}
-    {open && (layout.compact ? <View style={{ gap: 8, alignSelf: "stretch" }}>{picker}</View>
-      : <Modal open title={t("delegationAdd")} onOpenChange={(next) => { if (!next && !selecting) close(); }}>
-        <Modal.Content contentContainerStyle={{ padding: 16, gap: 8 }}>{picker}</Modal.Content>
-      </Modal>)}
-
-  </>;
+    if (update.prompt !== composer.prompt || selected) {
+      requestAnimationFrame(() => void composer.focus().catch(() => undefined));
+    }
+  }, [composer, t, toast]);
+  return null;
 }
-
 
 export function DelegationStarted({ item, theme, layout, openRun }: PluginTimelineItemProps<z.infer<typeof delegationStarted>> & {
   openRun(agentId: string): void;

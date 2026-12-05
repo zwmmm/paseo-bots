@@ -9,8 +9,8 @@ import { installReviews } from "./client/reviews";
 import { ApprovalSettings } from "./client/approval-settings";
 import { REVIEW_KIND, reviewRow, scheduledResult, SCHEDULE_RESULT_KIND } from "./shared/bots";
 import { ScheduledResult } from "./client/schedule-result";
-import { DELEGATION_STARTED_KIND, delegationStarted } from "./shared/delegation";
-import { DelegationComposerItem, DelegationStarted } from "./client/delegation";
+import { BOT_DELEGATION_ATTACHMENT, botDelegationSearch, DELEGATION_STARTED_KIND, delegationStarted } from "./shared/delegation";
+import { CompactDelegationComposer, DelegationComposerItem, DelegationStarted } from "./client/delegation";
 import { delegationTimeline } from "./client/delegation-timeline";
 
 function OpenChat({ navigation, params }: PluginScreenProps) {
@@ -29,7 +29,7 @@ export default function contribute(client: PluginClientContext) {
     const compact = props.layout.compact || props.layout.platform !== "web";
     const reviewScopes = reviews.useScopes() ?? undefined;
     return <QueryClientProvider client={cache}>
-      <UiMetrics compact={compact}><AssistantSidebar key={props.host.id} {...props} reviewScopes={reviewScopes} /></UiMetrics>
+      <UiMetrics compact={compact}>{compact && <CompactDelegationComposer />}<AssistantSidebar key={props.host.id} {...props} reviewScopes={reviewScopes} /></UiMetrics>
     </QueryClientProvider>;
   }
 
@@ -45,9 +45,12 @@ export default function contribute(client: PluginClientContext) {
   const removeReview = client.addTimelineRenderer({
     kind: REVIEW_KIND, version: 1, schema: reviewRow, Component: reviews.Timeline,
   });
-  const removeDelegation = client.addComposerItem?.({ id: "bot-delegation", Component: (props) =>
-    <QueryClientProvider client={cache}><DelegationComposerItem {...props} /></QueryClientProvider>,
+  const removeDelegationSource = client.addAttachmentSource?.({
+    id: BOT_DELEGATION_ATTACHMENT, title: messages.message("delegationTarget"), icon: "Bot",
+    pickerTitle: messages.message("delegationAdd"), searchPlaceholder: messages.message("delegationSearch"),
+    search: botDelegationSearch,
   });
+  const removeDelegation = client.addComposerItem?.({ id: "bot-delegation", Component: DelegationComposerItem });
   const removeDelegationStarted = client.addTimelineRenderer({
     kind: DELEGATION_STARTED_KIND, version: 1, schema: delegationStarted,
     Component: (props) => <DelegationStarted {...props} openRun={(agentId) => {
@@ -55,5 +58,5 @@ export default function contribute(client: PluginClientContext) {
     }} />,
   });
   const removeDelegationTimeline = client.addTimelineTransformer?.(delegationTimeline);
-  return () => { removeDelegationTimeline?.(); removeDelegationStarted(); removeDelegation?.(); reviews.dispose(); removeReview(); removeSidebar(); removeSettings(); removeNavigation(); removeResult(); disconnect(); };
+  return () => { removeDelegationTimeline?.(); removeDelegationStarted(); removeDelegation?.(); removeDelegationSource?.(); reviews.dispose(); removeReview(); removeSidebar(); removeSettings(); removeNavigation(); removeResult(); disconnect(); };
 }

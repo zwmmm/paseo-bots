@@ -164,6 +164,10 @@ test("only the Bot's bound or pending Agent receives its prompt and tools", asyn
 
   await t.test("ordinary and Bot chats can delegate through their own Agent identity", async () => {
     const { bot: target } = await rpc({ op: "create", profile: { name: "审阅助手", delegationNote: "Check references." } }, { paseo });
+    const search = handlers.get("bot-delegation-targets");
+    const { items } = await search({ query: "REFERENCES" }, { paseo });
+    assert.deepEqual(items.map(({ id, title, text, subtitle }) => ({ id, title, text, subtitle })),
+      [{ id: target.id, title: "@审阅助手", text: "@审阅助手.bot", subtitle: "Check references." }]);
     const agent = { id: "new-tab-agent", workspaceId: "wks-1", parentAgentId: null, cwd, background: false, metadata };
     const list = newTab.tools.find(({ name }) => name === "bot_list");
     assert.ok((await list.execute({}, { agent, paseo })).structuredContent.bots.some(({ id }) => id === target.id));
@@ -215,6 +219,7 @@ test("only the Bot's bound or pending Agent receives its prompt and tools", asyn
     assert.equal((await botDelegate.execute({ target: "@Ally.bot", task: "review" }, { ...context, agent })).text, "BOT_DELEGATION_SELF");
     await rpc({ op: "create", profile: { name: "审阅助手" } }, { paseo });
     assert.equal((await delegate.execute({ target: "@审阅助手.bot", task: "review" }, context)).text, "BOT_DELEGATION_AMBIGUOUS_TARGET");
+    assert.deepEqual((await search({ query: "审阅助手" }, { paseo })).items, []);
     const { bot: stale } = await rpc({ op: "create", profile: { name: "可能重名" } }, { paseo });
     ordinary.metadata["personal-assistants.delegation-selection"] = { id: stale.id, name: stale.name };
     await rpc({ op: "update", id: stale.id, profile: { name: "已经更名" } }, { paseo });

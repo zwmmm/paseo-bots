@@ -36,3 +36,17 @@ test("only a confirmed initial tool call renders a linked delegation receipt", (
     assert.equal(delegationTimeline.transform({ item: { ...item, detail }, phase: "complete" }), undefined);
   }
 });
+
+test("native attachments synchronize only their Bot target and preserve the draft body", async () => {
+  const { syncDelegationDraft } = await import("../shared/delegation.ts");
+  const a = { id: "a", name: "小保安" };
+  const b = { id: "b", name: "审阅 助手" };
+  assert.deepEqual(syncDelegationDraft("Draft", undefined, [a]), { prompt: "@小保安.bot Draft", remove: [] });
+  assert.deepEqual(syncDelegationDraft("@小保安.bot Draft", a, [a, b]),
+    { prompt: "@审阅 助手.bot Draft", remove: ["a"] });
+  assert.deepEqual(syncDelegationDraft("@审阅 助手.bot Draft", b, []), { prompt: "Draft", remove: [] });
+  assert.deepEqual(syncDelegationDraft("@审阅 助手.bot Draft", undefined, [a]),
+    { conflict: true, remove: ["a"] });
+  assert.deepEqual(syncDelegationDraft("@小保安.bot Draft", undefined, [a]),
+    { prompt: "@小保安.bot Draft", remove: [] });
+});

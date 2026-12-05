@@ -9,7 +9,7 @@ import { readableMuted } from "./colors";
 import { EventFieldGroup, EventFieldRow, EventReadField, eventLabel, eventSourceLabel } from "./event-tasks";
 import { isUnattendedMode } from "../shared/task-permissions";
 import { assistantErrorKey } from "./data";
-import { ReviewTextDiff } from "./review-text-diff";
+import { ReviewDiffCard, ReviewTextDiff } from "./review-text-diff";
 import { messages } from "./strings";
 import { ActionBar, Button, ErrorDescription, Message, ModalLoading, ModalText, Portrait, ReviewControlReveal, Status, row, wrapRow, useUiMetrics, type Theme } from "./ui";
 import { describeInvalidControl, reviewFocus } from "./web";
@@ -175,13 +175,12 @@ function FieldDiffs({ theme, fields }: {
   theme: Theme; fields: readonly (readonly [label: string, before?: string | null, after?: string | null])[];
 }) {
   return <>{fields.map(([label, before, after]) => (before ?? "") !== (after ?? "") &&
-    <ReviewTextDiff key={label} theme={theme} title={label} before={before ?? ""} after={after ?? ""} lineNumbers={false} />)}</>;
+    <ReviewTextDiff key={label} theme={theme} title={label} before={before ?? ""} after={after ?? ""} />)}</>;
 }
 
 function Comparison({ theme, t, before, after }: { theme: Theme; t: TextFor; before: ReactNode; after: ReactNode }) {
   const column = { flexBasis: 200, flexGrow: 1, flexShrink: 1, minWidth: 0, gap: 4 };
-  return <View style={{ flexDirection: "row", flexWrap: "wrap", gap: 16, padding: 12,
-    borderWidth: 1, borderRadius: 8, borderColor: theme.colors.border, backgroundColor: theme.colors.surface0 }}>
+  return <View style={{ flexDirection: "row", flexWrap: "wrap", gap: 16, padding: 12 }}>
     <View style={column}><ModalText theme={theme} muted size="caption">{t("reviewBefore")}</ModalText>{before}</View>
     <View style={column}><ModalText theme={theme} muted size="caption">{t("reviewAfter")}</ModalText>{after}</View>
   </View>;
@@ -231,6 +230,9 @@ function profileAgentText(config: Profile["agentConfig"], t: TextFor) {
 function BotChanges({ draft, theme, t }: { draft: Extract<ReviewDraft, { kind: "bot.edit" }>; theme: Theme; t: TextFor }) {
   const { before, after } = draft;
   const portraitChanged = before.portrait !== after.portrait || before.color !== after.color;
+  const portrait = (profile: Profile) => <View style={row}>
+    <Portrait bot={profile} size={30} /><ModalText theme={theme}>{profile.color.toUpperCase()}</ModalText>
+  </View>;
   return <>
     <FieldDiffs theme={theme} fields={[
       [t("name"), before.name, after.name],
@@ -238,28 +240,23 @@ function BotChanges({ draft, theme, t }: { draft: Extract<ReviewDraft, { kind: "
       [t("delegationNote"), before.delegationNote, after.delegationNote],
       [t("botAdvanced"), profileAgentText(before.agentConfig, t), profileAgentText(after.agentConfig, t)],
     ]} />
-    {portraitChanged && <Field theme={theme} label={t("avatar")}><Comparison {...{ theme, t }}
-      before={<View style={row}><Portrait bot={before} size={30} /><ModalText theme={theme}>{before.color.toUpperCase()}</ModalText></View>}
-      after={<View style={row}><Portrait bot={after} size={30} /><ModalText theme={theme}>{after.color.toUpperCase()}</ModalText></View>} /></Field>}
+    {portraitChanged && <ReviewDiffCard theme={theme} title={t("avatar")} preview={portrait(after)}>
+      <Comparison {...{ theme, t }} before={portrait(before)} after={portrait(after)} />
+    </ReviewDiffCard>}
   </>;
 }
 
 function SkillContent({ draft, theme, t }: {
   draft: Extract<ReviewDraft, { kind: "skill.create" | "skill.edit" }>; theme: Theme; t: TextFor;
 }) {
-  const [preview, setPreview] = useState(false);
   return <>
     <View style={{ gap: 4 }}>
       <ModalText theme={theme} strong>{draft.skill}</ModalText>
       {draft.kind === "skill.create" &&
         <ModalText theme={theme} muted size="caption">{t("reviewOwner", { name: draft.owner })}</ModalText>}
     </View>
-    {draft.kind === "skill.edit" && <View style={{ alignSelf: "flex-start" }}>
-      <Button theme={theme} outline label={t(preview ? "reviewViewChanges" : "reviewMarkdownPreview")}
-        onPress={() => setPreview(!preview)} />
-    </View>}
-    <ReviewTextDiff theme={theme} title="SKILL.md" testID="paseo-bots-skill-diff"
-      before={draft.kind === "skill.edit" && !preview ? draft.before : undefined} after={draft.after} />
+    <ReviewTextDiff theme={theme} title="SKILL.md" testID="paseo-bots-skill-diff" markdown
+      before={draft.kind === "skill.edit" ? draft.before : undefined} after={draft.after} />
   </>;
 }
 
@@ -274,7 +271,7 @@ function SkillManagement({ draft, theme, t }: { draft: SkillManagementReview; th
         {skill.revision && <ModalText theme={theme} muted size="caption">{skill.revision}</ModalText>}
         <Markdown>{skill.body}</Markdown>
       </> : <ModalText theme={theme} muted>{t(skill.enabled ? "enabled" : "disabled")}</ModalText>}
-      {draft.restoredContent !== undefined && <ReviewTextDiff theme={theme} title="SKILL.md"
+      {draft.restoredContent !== undefined && <ReviewTextDiff theme={theme} title="SKILL.md" markdown
         before={draft.currentContent ?? skill.body} after={draft.restoredContent} />}
     </View>)}
   </>;

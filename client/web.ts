@@ -6,6 +6,35 @@ export function focusFirstControl(container: unknown) {
   node?.querySelector('button:not(:disabled), [role="button"][tabindex="0"], [role="checkbox"][tabindex="0"]')?.focus();
 }
 
+export function reviewKeyboardNavigation() {
+  if (Platform.OS !== "web") return;
+  // The host's composer pill invokes actions synchronously and does not pass the press event.
+  const event = window.event;
+  const keyboard = event instanceof KeyboardEvent && (event.key === "Enter" || event.key === " ");
+  const keyboardClick = event instanceof MouseEvent && event.type === "click" && event.detail === 0;
+  if (!keyboard && !keyboardClick) return;
+  const origin = event?.target instanceof Element && event.target.closest('button, [role="button"]');
+  if (!origin) return;
+  const doc = origin.ownerDocument;
+  const canFocus = () => origin.isConnected && (doc.activeElement === origin || doc.activeElement === doc.body);
+  if (!canFocus()) return;
+  const navigation = new AbortController();
+  const options = { capture: true, signal: navigation.signal };
+  doc.addEventListener("focusin", () => { if (!canFocus()) navigation.abort(); }, options);
+  doc.addEventListener("pointerdown", () => navigation.abort(), options);
+  doc.addEventListener("keydown", () => navigation.abort(), options);
+  window.addEventListener("blur", () => navigation.abort(), { signal: navigation.signal });
+  return { navigation, canFocus };
+}
+
+export function reviewChangeControl(anchor: unknown) {
+  if (Platform.OS !== "web") return;
+  const control = (anchor as HTMLElement | null)?.querySelector<HTMLElement>(
+    '[data-testid="paseo-bots-review-trigger"] button:not(:disabled), [data-testid="paseo-bots-review-trigger"] [role="button"][tabindex="0"]',
+  );
+  return control?.getClientRects().length ? control : undefined;
+}
+
 export function describeInvalidControl(control: unknown, descriptionId?: string) {
   if (Platform.OS !== "web" || !control) return;
   const node = control as { setAttribute(name: string, value: string): void; removeAttribute(name: string): void };

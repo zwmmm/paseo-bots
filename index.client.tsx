@@ -45,13 +45,11 @@ export default function contribute(client: PluginClientContext) {
   const removeReview = client.addTimelineRenderer({
     kind: REVIEW_KIND, version: 1, schema: reviewRow, Component: reviews.Timeline,
   });
-  const delegationSource = {
-    id: BOT_DELEGATION_ATTACHMENT, title: messages.message("delegationTarget"), icon: "Bot",
-    menuLabel: messages.message("delegationMenuLabel"),
+  const removeDelegationSource = client.addAttachmentSource?.({
+    id: BOT_DELEGATION_ATTACHMENT, title: messages.message("delegationSourceTitle"), icon: "Bot",
     pickerTitle: messages.message("delegationAdd"), searchPlaceholder: messages.message("delegationSearch"),
     search: botDelegationSearch,
-  };
-  const removeDelegationSource = client.addAttachmentSource?.(delegationSource);
+  });
   const removeDelegation = client.addComposerItem?.({ id: "bot-delegation", Component: DelegationComposerItem });
   const removeDelegationStarted = client.addTimelineRenderer({
     kind: DELEGATION_STARTED_KIND, version: 1, schema: delegationStarted,

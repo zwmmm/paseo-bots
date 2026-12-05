@@ -6,7 +6,7 @@ Rename the built-in Ally bot, create more bots, and manage bots on connected hos
 
 Paste a public OpenBot Agent detail URL or an Octop expert ZIP URL into your Bot chat and ask to import it. The Bot adapts the role and private Skills for Paseo and proposes a new Bot for review. Confirm the card to save the Bot, and select any configured schedules you want to enable.
 
-From an existing workspace or Bot conversation, choose **Attach delegation target** from the composer’s **+** menu or begin a message with `@Bot Name.bot` followed by a task. The parent Agent decides whether to delegate to the local Bot. The first result returns to the conversation and **View run** opens the native child session.
+From an existing workspace or Bot conversation, choose **Attach delegation target** from the composer’s **+** menu or include `@Bot Name.bot` anywhere in the same message as the task. The parent Agent decides whether to delegate to the local Bot. The first result returns to the conversation and **View run** opens the native child session.
 
 Paseo Bots requires Paseo 0.17.5 or later and npm on the host to fetch locked dependencies. Chat-based management and delegation require Paseo tools to be enabled in the agent session. Remote Skill imports require Git and outbound access to GitHub. Installed bots, settings, task histories, and private files belong to their respective hosts.
 

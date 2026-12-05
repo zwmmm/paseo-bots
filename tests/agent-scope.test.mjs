@@ -167,7 +167,7 @@ test("only the Bot's bound or pending Agent receives its prompt and tools", asyn
     const search = handlers.get("bot-delegation-targets");
     const { items } = await search({ query: "REFERENCES" }, { paseo });
     assert.deepEqual(items.map(({ id, title, text, subtitle }) => ({ id, title, text, subtitle })),
-      [{ id: target.id, title: "@审阅助手", text: "@审阅助手.bot", subtitle: "Check references." }]);
+      [{ id: target.id, title: "@审阅助手", text: "Paseo Bots delegation target: @审阅助手.bot", subtitle: "Check references." }]);
     const agent = { id: "new-tab-agent", workspaceId: "wks-1", parentAgentId: null, cwd, background: false, metadata };
     const list = newTab.tools.find(({ name }) => name === "bot_list");
     assert.ok((await list.execute({}, { agent, paseo })).structuredContent.bots.some(({ id }) => id === target.id));

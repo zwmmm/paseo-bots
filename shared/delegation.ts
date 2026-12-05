@@ -17,35 +17,5 @@ export const botDelegationSearch = defineRpc({
   output: PluginAttachmentSearchPayloadSchema,
 });
 
-export function delegationPrefix(name: string) {
-  return "@" + name + ".bot";
-}
-
-export function draftDelegationPrefix(prompt: string, names: readonly string[]) {
-  const registered = names.map(delegationPrefix)
-    .filter((target) => prompt.startsWith(target) && (!prompt[target.length] || /\s/u.test(prompt[target.length])))
-    .sort((a, b) => b.length - a.length);
-  return registered[0] ?? /^@[^\r\n]+?\.bot(?=\s|$)/u.exec(prompt)?.[0];
-}
-
-
-export function changeDraftDelegation(prompt: string, prefix: string | undefined, selected: boolean, choice?: string) {
-  const next = choice ? delegationPrefix(choice) : undefined;
-  if (prefix === next) return prompt;
-  if (prefix && !selected) return;
-  const body = prefix ? prompt.slice(prefix.length).replace(/^[ \t]/, "") : prompt;
-  return next ? next + " " + body : body;
-}
-
-
-type Selection = z.infer<typeof delegationSelection>;
-
-export function syncDelegationDraft(prompt: string, previous: Selection | undefined, attachments: readonly Selection[]) {
-  const next = attachments.at(-1);
-  const prefix = draftDelegationPrefix(prompt, [previous?.name, next?.name].filter((name): name is string => Boolean(name)));
-  const owned = Boolean(previous && prefix === delegationPrefix(previous.name));
-  if (!next && !owned) return { prompt, remove: [] };
-  const updated = changeDraftDelegation(prompt, prefix, owned, next?.name);
-  if (updated === undefined) return { conflict: true, remove: attachments.filter(({ id }) => id !== previous?.id).map(({ id }) => id) };
-  return { prompt: updated, remove: attachments.slice(0, -1).map(({ id }) => id) };
-}
+// Some providers append plain-text attachments to the user message.
+export const DELEGATION_ATTACHMENT_LABEL = "Paseo Bots delegation target:";

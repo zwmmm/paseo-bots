@@ -5,7 +5,7 @@ import type { z } from "zod";
 import { View } from "react-native";
 import { BOT_METADATA_KEY } from "../shared/bots";
 import { BOT_DELEGATION_ATTACHMENT, DELEGATION_BOT_KEY, DELEGATION_SELECTION_KEY, delegationSelection,
-  delegationStarted, syncDelegationDraft } from "../shared/delegation";
+  delegationStarted } from "../shared/delegation";
 import { messages } from "./strings";
 import { Button, ModalText, UiMetrics, row, wrapRow } from "./ui";
 
@@ -22,7 +22,7 @@ export function CompactDelegationComposer() {
 function SyncDelegationAttachment({ composer }: { composer: PluginComposer }) {
   const { t } = useTranslation(messages);
   const toast = useToast();
-  const previous = useRef<z.infer<typeof delegationSelection> | undefined>(undefined);
+  const previous = useRef<string | undefined>(undefined);
 
   useEffect(() => {
     const ownerId = composer.agent.metadata[DELEGATION_BOT_KEY] ?? composer.agent.metadata[BOT_METADATA_KEY];
@@ -36,25 +36,16 @@ function SyncDelegationAttachment({ composer }: { composer: PluginComposer }) {
       }
       return [{ id: item.id, name: item.title.slice(1) }];
     });
-    const last = previous.current?.id === recorded?.id ? previous.current : undefined;
     const selected = selections.at(-1);
-    if (selected && selected.id === previous.current?.id && selections.length === 1) return;
-    if (!selected && !last) return;
-
-    const update = syncDelegationDraft(composer.prompt, selected ? previous.current ?? recorded : last, selections);
-    for (const itemId of update.remove) composer.removeAttachment({ sourceId: BOT_DELEGATION_ATTACHMENT, itemId });
-    if (!("prompt" in update) || update.prompt === undefined) {
-      toast.error(t("delegationConflict"));
-      return;
+    for (const { id } of selections.slice(0, -1)) {
+      composer.removeAttachment({ sourceId: BOT_DELEGATION_ATTACHMENT, itemId: id });
     }
-    previous.current = selected;
-    if (update.prompt !== composer.prompt) composer.setPrompt(update.prompt);
-    if (selected && selected.id !== recorded?.id) {
+    if (selected?.id === previous.current) return;
+    previous.current = selected?.id;
+    if (selected && (selected.id !== recorded?.id || selected.name !== recorded.name)) {
       void composer.setMetadata({ [DELEGATION_SELECTION_KEY]: selected }).catch(() => toast.error(t("delegationUnavailable")));
     }
-    if (update.prompt !== composer.prompt || selected) {
-      requestAnimationFrame(() => void composer.focus().catch(() => undefined));
-    }
+    requestAnimationFrame(() => void composer.focus().catch(() => undefined));
   }, [composer, t, toast]);
   return null;
 }

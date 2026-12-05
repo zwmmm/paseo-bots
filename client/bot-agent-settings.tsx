@@ -135,9 +135,9 @@ export function BotAgentSettings({ theme, data, id, hostId, config, onChange, pe
   </View>;
 }
 
-export function AgentSelect<Value extends string>({ theme, field, expanded, onToggle, onClose, controlRef, descriptionId, error }: {
+export function AgentSelect<Value extends string>({ theme, field, expanded, onToggle, onClose, controlRef, descriptionId, error, fillHeight }: {
   theme: Theme; field: SelectField<Value>; expanded: boolean; onToggle(): void; onClose(): void;
-  controlRef?: Ref<View>; descriptionId?: string; error?: string;
+  controlRef?: Ref<View>; descriptionId?: string; error?: string; fillHeight?: boolean;
 }) {
   const { target } = useUiMetrics();
   const anchor = useRef<View>(null);
@@ -177,7 +177,7 @@ export function AgentSelect<Value extends string>({ theme, field, expanded, onTo
       aria-describedby={descriptionId} aria-invalid={!!error || undefined} accessibilityHint={Platform.OS !== "web" ? error : undefined}
       aria-haspopup={web ? "listbox" : undefined} aria-controls={web && visible ? popupId : undefined}
       accessibilityState={{ expanded: visible, disabled: field.disabled }} disabled={field.disabled} onPress={onToggle}
-      style={{ ...row, minHeight: target, paddingHorizontal: 8, paddingVertical: 4, borderRadius: 6, borderWidth: 1,
+      style={{ ...row, flexGrow: fillHeight ? 1 : undefined, minHeight: target, paddingHorizontal: 8, paddingVertical: 4, borderRadius: 6, borderWidth: 1,
         borderColor: error ? theme.colors.statusDanger : theme.colors.border,
         backgroundColor: theme.colors.surface0, opacity: field.disabled ? 0.55 : 1 }}>
       {line(label)}

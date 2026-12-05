@@ -299,6 +299,7 @@ const skillManagementReview = z.object({
   action: z.enum(["enable", "disable", "restore", "delete", "import"]),
   owner: name,
   skills: z.array(skill),
+  currentContent: z.string().optional(),
   restoredContent: z.string().optional(),
 });
 const taskChangeReview = z.object({

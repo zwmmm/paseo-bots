@@ -64,6 +64,34 @@ export function reviewObjectName(draft: ReviewDraft) {
   return draft.kind === "hub.binding" ? draft.trigger.name : draft.after.name;
 }
 
+export function usesReviewDialog(draft: ReviewDraft) {
+  switch (draft.kind) {
+    case "mcp.change":
+    case "bot.edit":
+    case "skill.edit":
+      return true;
+    case "skill.manage":
+      return draft.action === "restore";
+    case "task.change":
+    case "event-task.change":
+      return draft.action === "edit";
+    default:
+      return false;
+  }
+}
+
+export function DialogReviewContent({ draft, theme, t }: { draft: ReviewDraft; theme: Theme; t: TextFor }) {
+  switch (draft.kind) {
+    case "mcp.change": return <McpReviewContent {...{ draft, theme, t }} />;
+    case "bot.edit": return <BotChanges {...{ draft, theme, t }} />;
+    case "skill.edit": return <SkillContent {...{ draft, theme, t }} />;
+    case "skill.manage": return <SkillManagement {...{ draft, theme, t }} />;
+    case "task.change": return <TaskChangeContent {...{ draft, theme, t }} />;
+    case "event-task.change": return <EventTaskReviewContent {...{ draft, theme, t }} />;
+    default: return null;
+  }
+}
+
 function EventTaskReviewContent({ draft, theme, t }: {
   draft: Extract<ReviewDraft, { kind: "event-task.change" }>; theme: Theme; t: TextFor;
 }) {
@@ -73,6 +101,21 @@ function EventTaskReviewContent({ draft, theme, t }: {
   if (!config) return null;
   const { trigger, agent, prompt } = config;
   const model = [agent.provider, agent.model, agent.thinkingOptionId].filter(Boolean).join(" · ");
+  if (draft.action === "edit" && draft.before && draft.after) {
+    const { trigger: previous, agent: previousAgent, prompt: previousPrompt } = draft.before;
+    return <>
+      <FieldDiffs theme={theme} fields={[
+        [t("eventSource"), t(eventSourceLabel[previous.source]), t(eventSourceLabel[trigger.source])],
+        [t("eventType"), t(eventLabel[previous.event]), t(eventLabel[trigger.event])],
+        [t("eventRepository"), previous.source === "github" ? previous.repository : undefined,
+          trigger.source === "github" ? trigger.repository : undefined],
+        [t("scheduleModel"), [previousAgent.provider, previousAgent.model, previousAgent.thinkingOptionId].filter(Boolean).join(" · "), model],
+        [t("reviewPermissionMode"), previousAgent.modeId, agent.modeId],
+        [t("eventPrompt"), previousPrompt, prompt],
+      ]} />
+      <ModalText theme={theme} muted size="caption">{t("eventAutoRunHint")}</ModalText>
+    </>;
+  }
   return <View style={{ gap: 16 }} onLayout={({ nativeEvent }) => setWidth(nativeEvent.layout.width)}>
     <EventFieldGroup {...{ theme, narrow }} testID="bot-event-review-trigger" title={t("eventTriggerGroup")}>
       <EventFieldRow narrow={narrow}>
@@ -128,14 +171,11 @@ export function HubReviewDetails({ draft, theme, t, showPrompt }: {
   </View>;
 }
 
-function ProfileIdentity({ theme, profile, showColor }: { theme: Theme; profile: Profile; showColor?: boolean }) {
-  return <View style={{ ...row, gap: 12 }}>
-    <Portrait bot={profile} size={40} />
-    <View style={{ flex: 1, minWidth: 0 }}>
-      <ModalText theme={theme} strong>{profile.name}</ModalText>
-      {showColor && <ModalText theme={theme} muted size="caption">{profile.color.toUpperCase()}</ModalText>}
-    </View>
-  </View>;
+function FieldDiffs({ theme, fields }: {
+  theme: Theme; fields: readonly (readonly [label: string, before?: string | null, after?: string | null])[];
+}) {
+  return <>{fields.map(([label, before, after]) => (before ?? "") !== (after ?? "") &&
+    <ReviewTextDiff key={label} theme={theme} title={label} before={before ?? ""} after={after ?? ""} lineNumbers={false} />)}</>;
 }
 
 function Comparison({ theme, t, before, after }: { theme: Theme; t: TextFor; before: ReactNode; after: ReactNode }) {
@@ -147,7 +187,7 @@ function Comparison({ theme, t, before, after }: { theme: Theme; t: TextFor; bef
   </View>;
 }
 
-export function McpReviewContent({ draft, theme, t }: { draft: McpReview; theme: Theme; t: TextFor }) {
+function McpReviewContent({ draft, theme, t }: { draft: McpReview; theme: Theme; t: TextFor }) {
   const { before, after, action } = draft;
   const server = (after ?? before)!;
   const connectionKey = server.connection.type === "http" ? "mcpUrl" : "mcpCommand";
@@ -169,49 +209,38 @@ export function McpReviewContent({ draft, theme, t }: { draft: McpReview; theme:
       <View style={{ flexShrink: 1, minWidth: 0 }}><ModalText theme={theme} strong>{server.name}</ModalText></View>
       <ModalText theme={theme} color={readableMuted(foregroundMuted, foreground, surface2)} size="caption">{transport(server)}</ModalText>
     </View>
-    {(action === "delete" ? [connectionKey] as const : ["name", "mcpTransport", "mcpUrl", "mcpCommand", "mcpArgs", "mcpEnabled"] as const)
-      .map((key) => {
-        const old = value(before, key);
-        const next = value(after, key);
-        if (action === "edit") return old === next ? null : <ReviewTextDiff key={key} theme={theme}
-          title={t(key)} before={old ?? ""} after={next ?? ""} lineNumbers={false} />;
-        if (action === "create" && (key === "name" || key === "mcpTransport" || next === undefined)) return null;
-        return <EventReadField key={key} theme={theme} label={t(key)}>
-          <ModalText theme={theme}>{next ?? old}</ModalText>
-        </EventReadField>;
-      })}
+    {action === "edit" ? <FieldDiffs theme={theme}
+      fields={(["name", "mcpTransport", "mcpUrl", "mcpCommand", "mcpArgs", "mcpEnabled"] as const)
+        .map((key) => [t(key), value(before, key), value(after, key)] as const)} />
+      : (action === "delete" ? [connectionKey] as const : ["mcpUrl", "mcpCommand", "mcpArgs", "mcpEnabled"] as const)
+        .map((key) => {
+          const connection = value(server, key);
+          return connection !== undefined && <EventReadField key={key} theme={theme} label={t(key)}>
+            <ModalText theme={theme}>{connection}</ModalText>
+          </EventReadField>;
+        })}
   </View>;
 }
 
-function ProfileAgentConfig({ theme, t, config }: { theme: Theme; t: TextFor; config: Profile["agentConfig"] }) {
-  return <>
-    <ModalText theme={theme}>{agentConfigSummary(config, t("hostDefault"))}</ModalText>
-    {Object.entries(config?.options ?? {}).map(([key, value]) => <ModalText key={key} theme={theme}>
-      {key} · {typeof value === "boolean" ? t(value ? "enabled" : "disabled") : value}
-    </ModalText>)}
-  </>;
+function profileAgentText(config: Profile["agentConfig"], t: TextFor) {
+  const options = Object.entries(config?.options ?? {}).sort(([left], [right]) => left.localeCompare(right));
+  return [agentConfigSummary(config, t("hostDefault")), ...options.map(([key, value]) =>
+    `${key} · ${typeof value === "boolean" ? t(value ? "enabled" : "disabled") : value}`)].join("\n");
 }
 
 function BotChanges({ draft, theme, t }: { draft: Extract<ReviewDraft, { kind: "bot.edit" }>; theme: Theme; t: TextFor }) {
   const { before, after } = draft;
   const portraitChanged = before.portrait !== after.portrait || before.color !== after.color;
   return <>
-    <ProfileIdentity theme={theme} profile={before} />
-    {before.name !== after.name && <Field theme={theme} label={t("name")}><Comparison {...{ theme, t }}
-      before={<ModalText theme={theme}>{before.name}</ModalText>} after={<ModalText theme={theme}>{after.name}</ModalText>} /></Field>}
+    <FieldDiffs theme={theme} fields={[
+      [t("name"), before.name, after.name],
+      [t("instructions"), before.role, after.role],
+      [t("delegationNote"), before.delegationNote, after.delegationNote],
+      [t("botAdvanced"), profileAgentText(before.agentConfig, t), profileAgentText(after.agentConfig, t)],
+    ]} />
     {portraitChanged && <Field theme={theme} label={t("avatar")}><Comparison {...{ theme, t }}
       before={<View style={row}><Portrait bot={before} size={30} /><ModalText theme={theme}>{before.color.toUpperCase()}</ModalText></View>}
       after={<View style={row}><Portrait bot={after} size={30} /><ModalText theme={theme}>{after.color.toUpperCase()}</ModalText></View>} /></Field>}
-    {before.role !== after.role && <Field theme={theme} label={t("instructions")}><Comparison {...{ theme, t }}
-      before={<Markdown>{before.role || "—"}</Markdown>} after={<Markdown>{after.role || "—"}</Markdown>} /></Field>}
-    {(before.delegationNote ?? "") !== (after.delegationNote ?? "") && <Field theme={theme} label={t("delegationNote")}>
-      <Comparison {...{ theme, t }} before={<ModalText theme={theme}>{before.delegationNote || "—"}</ModalText>}
-        after={<ModalText theme={theme}>{after.delegationNote || "—"}</ModalText>} />
-    </Field>}
-    {JSON.stringify(before.agentConfig ?? null) !== JSON.stringify(after.agentConfig ?? null) && <Field theme={theme} label={t("botAdvanced")}>
-      <Comparison {...{ theme, t }} before={<ProfileAgentConfig {...{ theme, t }} config={before.agentConfig} />}
-        after={<ProfileAgentConfig {...{ theme, t }} config={after.agentConfig} />} />
-    </Field>}
   </>;
 }
 
@@ -222,7 +251,8 @@ function SkillContent({ draft, theme, t }: {
   return <>
     <View style={{ gap: 4 }}>
       <ModalText theme={theme} strong>{draft.skill}</ModalText>
-      <ModalText theme={theme} muted size="caption">{t("reviewOwner", { name: draft.owner })}</ModalText>
+      {draft.kind === "skill.create" &&
+        <ModalText theme={theme} muted size="caption">{t("reviewOwner", { name: draft.owner })}</ModalText>}
     </View>
     {draft.kind === "skill.edit" && <View style={{ alignSelf: "flex-start" }}>
       <Button theme={theme} outline label={t(preview ? "reviewViewChanges" : "reviewMarkdownPreview")}
@@ -235,7 +265,7 @@ function SkillContent({ draft, theme, t }: {
 
 function SkillManagement({ draft, theme, t }: { draft: SkillManagementReview; theme: Theme; t: TextFor }) {
   return <>
-    <ModalText theme={theme} muted size="caption">{t("reviewOwner", { name: draft.owner })}</ModalText>
+    {draft.action !== "restore" && <ModalText theme={theme} muted size="caption">{t("reviewOwner", { name: draft.owner })}</ModalText>}
     {draft.skills.map((skill) => <View key={skill.id} style={{ gap: 8 }}>
       <ModalText theme={theme} strong>{skill.id}</ModalText>
       {!!skill.description && <ModalText theme={theme}>{skill.description}</ModalText>}
@@ -244,35 +274,56 @@ function SkillManagement({ draft, theme, t }: { draft: SkillManagementReview; th
         {skill.revision && <ModalText theme={theme} muted size="caption">{skill.revision}</ModalText>}
         <Markdown>{skill.body}</Markdown>
       </> : <ModalText theme={theme} muted>{t(skill.enabled ? "enabled" : "disabled")}</ModalText>}
-      {draft.restoredContent && <Comparison {...{ theme, t }}
-        before={<Markdown>{skill.body}</Markdown>}
-        after={<Markdown>{draft.restoredContent}</Markdown>} />}
+      {draft.restoredContent !== undefined && <ReviewTextDiff theme={theme} title="SKILL.md"
+        before={draft.currentContent ?? skill.body} after={draft.restoredContent} />}
     </View>)}
   </>;
+}
+
+function taskReviewPermissionHint(task: TaskChangeReview["after"]) {
+  return isUnattendedMode(task?.agent?.modeId) ? "scheduleUnattended"
+    : task?.agent ? "schedulePermissionHint" : "reviewChatPermissions";
+}
+
+function taskReviewSettings(task: NonNullable<TaskChangeReview["after"]>, t: TextFor) {
+  const status = { active: t("active"), paused: t("paused"), completed: t("finished") } as Record<string, string>;
+  return {
+    reviewCadence: task.everyMs === undefined ? task.cron || "—" : t("reviewInterval", { seconds: task.everyMs / 1000 }),
+    reviewTimezone: task.timezone,
+    scheduleAgent: task.agent ? [task.agent.provider, task.agent.model ?? t("agentDefault"),
+      task.agent.thinkingOptionId].filter(Boolean).join(" / ") : t("reviewCurrentAgent"),
+    reviewScheduleStatus: status[task.status] ?? task.status,
+  };
 }
 
 function TaskChangeContent({ draft, theme, t }: { draft: TaskChangeReview; theme: Theme; t: TextFor }) {
   const { before, after } = draft;
   const task = after ?? before;
   if (!task) return null;
-  const status = { active: t("active"), paused: t("paused"), completed: t("finished") } as Record<string, string>;
-  const settings = [
-    { label: "reviewCadence", value: task.everyMs === undefined ? task.cron || "—" :
-      t("reviewInterval", { seconds: task.everyMs / 1000 }) },
-    { label: "reviewTimezone", value: task.timezone },
-    { label: "scheduleAgent", value: task.agent ? [task.agent.provider, task.agent.model ?? t("agentDefault"),
-      task.agent.thinkingOptionId].filter(Boolean).join(" / ") : t("reviewCurrentAgent") },
-    { label: "reviewScheduleStatus", value: status[task.status] ?? task.status },
-  ] as const;
+  const settings = taskReviewSettings(task, t);
+  const labels = Object.keys(settings) as (keyof typeof settings)[];
+  if (draft.action === "edit" && before && after) {
+    const previous = taskReviewSettings(before, t);
+    const permission = (value: typeof task) => value.agent?.modeId ?? t(value.agent ? "agentDefault" : "reviewCurrentAgent");
+    return <>
+      <FieldDiffs theme={theme} fields={[
+        [t("name"), before.name, after.name],
+        [t("taskPrompt"), before.prompt, after.prompt],
+        ...labels.map((label) => [t(label), previous[label], settings[label]] as const),
+        [t("reviewPermissionMode"), permission(before), permission(after)],
+      ]} />
+      <ModalText theme={theme} muted size="caption">{t(taskReviewPermissionHint(after))}</ModalText>
+    </>;
+  }
   return <>
     <Field theme={theme} label={t("taskPrompt")}>
       <Markdown>{task.prompt}</Markdown>
     </Field>
     <View style={{ flexDirection: "row", flexWrap: "wrap", gap: 16, paddingTop: 16,
       borderTopWidth: 1, borderColor: theme.colors.border }}>
-      {settings.map(({ label, value }) => <Field key={label} theme={theme} label={t(label)}
+      {labels.map((label) => <Field key={label} theme={theme} label={t(label)}
         style={{ flexBasis: "44%", flexGrow: 1, minWidth: 0 }}>
-        <ModalText theme={theme}>{value}</ModalText>
+        <ModalText theme={theme}>{settings[label]}</ModalText>
       </Field>)}
     </View>
   </>;
@@ -450,10 +501,8 @@ export function ReviewPanel({ draft, theme, t, error, changed, loading, disabled
   const permission = task && (task.agent?.modeId ?? t(task.agent ? "agentDefault" : "reviewCurrentAgent"));
   const taskAction = draft?.kind === "task.change" ? draft.action : undefined;
   const runsWithPermissions = taskAction && !["delete", "pause"].includes(taskAction);
-  const unattended = (runsWithPermissions && isUnattendedMode(task?.agent?.modeId)) ||
-    (!created && tasks?.some((candidate, index) => selectedTasks.includes(index) && isUnattendedMode(candidate.agent?.modeId)));
-  const permissionHint = unattended ? "scheduleUnattended" : runsWithPermissions
-    ? task?.agent ? "schedulePermissionHint" : "reviewChatPermissions"
+  const unattended = !created && tasks?.some((candidate, index) => selectedTasks.includes(index) && isUnattendedMode(candidate.agent?.modeId));
+  const permissionHint = unattended ? "scheduleUnattended" : runsWithPermissions ? taskReviewPermissionHint(task)
     : creation && !created && selectedTasks.length > 0 ? "schedulePermissionHint" : undefined;
   const bodyStyle: ViewStyle & { overscrollBehaviorY?: "contain" } = {
     flexGrow: 0, flexShrink: 1, minHeight: 0,
@@ -510,8 +559,7 @@ export function ReviewPanel({ draft, theme, t, error, changed, loading, disabled
           </CreationGroup>)}
       </View>}
       {draft.kind === "hub.binding" && <HubReviewDetails {...{ draft, theme, t }} showPrompt={expanded} />}
-      {draft.kind === "bot.edit" && <BotChanges {...{ draft, theme, t }} />}
-      {"skill" in draft && <SkillContent {...{ draft, theme, t }} />}
+      {draft.kind === "skill.create" && <SkillContent {...{ draft, theme, t }} />}
       {draft.kind === "skill.manage" && <SkillManagement {...{ draft, theme, t }} />}
       {draft.kind === "event-task.change" && <EventTaskReviewContent {...{ draft, theme, t }} />}
       {draft.kind === "task.change" && <>

@@ -230,11 +230,13 @@ export function createSkills(workspace: string, protectedRoot?: string) {
       restoredContent = await readFile(join(backupPath, input.id + ".md"), "utf8");
     }
     if (input.action === "toggle" && input.enabled === skill.enabled) throw new Error("REVIEW_NO_CHANGES");
+    const revision = await readFile(join(path, "SKILL.md"), "utf8");
     const preview: SkillManagementReview = {
       kind: "skill.manage", owner, skills: [skill], restoredContent,
+      ...(input.action === "restore" && { currentContent: revision }),
       action: input.action === "toggle" ? input.enabled ? "enable" : "disable" : input.action,
     };
-    return { preview, revision: await readFile(join(path, "SKILL.md"), "utf8") };
+    return { preview, revision };
   }
   async function copyImported(picked: { path: string; skill: Skill; body?: string }[]) {
     for (const { skill } of picked) if (await locate(skill.id)) throw new Error("SKILL_EXISTS");

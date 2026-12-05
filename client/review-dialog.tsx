@@ -4,7 +4,7 @@ import { Platform, View } from "react-native";
 import { readableMuted } from "./colors";
 import { ModalText, useUiMetrics, type Theme } from "./ui";
 
-export function McpReviewDialog({ open, title, owner, closeLabel, theme, onClose, children }: {
+export function ReviewDialog({ open, title, owner, closeLabel, theme, onClose, children }: {
   open: boolean; title: string; owner: string; closeLabel: string; theme: Theme;
   onClose(): void; children: ReactNode;
 }) {
@@ -29,7 +29,7 @@ export function McpReviewDialog({ open, title, owner, closeLabel, theme, onClose
 
   if (!open) return null;
   const { accent, foreground, foregroundMuted, surface0, surface2 } = theme.colors;
-  return <dialog ref={dialog} aria-labelledby={titleId} aria-modal="true" data-testid="bot-mcp-review-dialog"
+  return <dialog ref={dialog} aria-labelledby={titleId} aria-modal="true" data-testid="paseo-bots-review-dialog"
     onCancel={(event) => { event.preventDefault(); onClose(); }}
     onClick={(event) => {
       if (event.target !== event.currentTarget) return;
@@ -38,7 +38,8 @@ export function McpReviewDialog({ open, title, owner, closeLabel, theme, onClose
     }}
     onKeyDown={(event) => {
       if (event.key !== "Tab") return;
-      const controls = event.currentTarget.querySelectorAll<HTMLElement>('button:not(:disabled), [role="button"][tabindex="0"]:not([aria-disabled="true"])');
+      const controls = Array.from(event.currentTarget.querySelectorAll<HTMLElement>('button, a[href], [tabindex="0"]'))
+        .filter((control) => control.tabIndex >= 0 && !control.matches(':disabled, [aria-disabled="true"]') && control.getClientRects().length > 0);
       const first = controls[0];
       const last = controls[controls.length - 1];
       if (event.shiftKey ? event.target !== first : event.target !== last) return;
@@ -47,7 +48,7 @@ export function McpReviewDialog({ open, title, owner, closeLabel, theme, onClose
     }}
     style={{ width: "min(520px, calc(100% - 32px))", maxHeight: "85%", boxSizing: "border-box",
       border: `1px solid ${surface2}`, borderRadius: 12, padding: inset, backgroundColor: surface0, overflowWrap: "anywhere" }}>
-    <style>{'[data-testid="bot-mcp-review-dialog"]::backdrop { background: rgba(0,0,0,.55); }'}</style>
+    <style>{'[data-testid="paseo-bots-review-dialog"]::backdrop { background: rgba(0,0,0,.55); }'}</style>
     <div style={{ display: "flex", alignItems: "flex-start", gap: 8, marginBottom: 16 }}>
       <div id={titleId} style={{ flex: 1, minWidth: 0, display: "flex", flexDirection: "column", gap: 4 }}>
         <ModalText theme={theme} strong>{title}</ModalText>

@@ -40,7 +40,7 @@ type DiffRow = {
 
 const contextLines = 3;
 
-export function skillDiff(before: string, after: string): DiffRow[] {
+export function textDiff(before: string, after: string): DiffRow[] {
   if (before === after) return [];
   const changes = diffLines(before, after, { timeout: 100 }) ?? [
     { removed: true, added: false, value: before },

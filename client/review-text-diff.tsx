@@ -2,17 +2,17 @@ import { useMemo } from "react";
 import { Text, View } from "react-native";
 import { useTranslation } from "@getpaseo/plugin/client";
 import { Markdown } from "@getpaseo/plugin/client/ui";
-import { skillDiff } from "./review-content";
+import { textDiff } from "./review-content";
 import { messages } from "./strings";
 import { ModalText, useUiMetrics, type Theme } from "./ui";
 
-export function ReviewTextDiff({ before, after, theme, title, testID }: {
-  before?: string; after: string; theme: Theme; title?: string; testID?: string;
+export function ReviewTextDiff({ before, after, theme, title, testID, lineNumbers = true }: {
+  before?: string; after: string; theme: Theme; title?: string; testID?: string; lineNumbers?: boolean;
 }) {
   const { t } = useTranslation(messages);
   const { colors } = theme;
   const { monoFontFamily, codeFontSize: fontSize } = useUiMetrics();
-  const rows = useMemo(() => before === undefined ? null : skillDiff(before, after), [before, after]);
+  const rows = useMemo(() => before === undefined ? null : textDiff(before, after), [before, after]);
   const maxLine = rows?.reduce((max, row) => row.kind === "gap" ? max : Math.max(max, row.before ?? 0, row.after ?? 0), 0) ?? 0;
   const code = {
     fontFamily: monoFontFamily,
@@ -40,8 +40,10 @@ export function ReviewTextDiff({ before, after, theme, title, testID }: {
             {changed && <View pointerEvents="none" style={{ position: "absolute", top: 0, bottom: 0, left: 0, right: 0,
               backgroundColor: tint, opacity: 0.15 }} />}
             <View aria-hidden style={{ flexDirection: "row", borderRightWidth: 1, borderColor: colors.border }}>
-              <Text style={lineNumber}>{row.before}</Text>
-              <Text style={lineNumber}>{row.after}</Text>
+              {lineNumbers && <>
+                <Text style={lineNumber}>{row.before}</Text>
+                <Text style={lineNumber}>{row.after}</Text>
+              </>}
               <Text style={{ ...code, width: fontSize * 1.5, textAlign: "center", color: tint }}>
                 {changed ? added ? "+" : "−" : ""}
               </Text>

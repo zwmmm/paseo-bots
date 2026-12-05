@@ -13,8 +13,8 @@ test("changing a model or permission does not clear a provider error", async () 
 });
 
 test("edits show signed line changes and omit unchanged sections", async () => {
-  const { skillDiff } = await import("../client/review-content.ts");
-  assert.deepEqual(skillDiff(
+  const { textDiff } = await import("../client/review-content.ts");
+  assert.deepEqual(textDiff(
     "name: weekly\ndescription: Before\n1\n2\n3\n4\n5\n6\n7\n8\nKeep the summary.\n",
     "name: weekly\ndescription: After\n1\n2\n3\n4\n5\n6\n7\n8\nKeep the summary.\nAdd next steps.\n",
   ), [

@@ -173,10 +173,11 @@ export function McpReviewContent({ draft, theme, t }: { draft: McpReview; theme:
       .map((key) => {
         const old = value(before, key);
         const next = value(after, key);
-        if (action === "edit" && old === next) return null;
+        if (action === "edit") return old === next ? null : <ReviewTextDiff key={key} theme={theme}
+          title={t(key)} before={old ?? ""} after={next ?? ""} lineNumbers={false} />;
         if (action === "create" && (key === "name" || key === "mcpTransport" || next === undefined)) return null;
         return <EventReadField key={key} theme={theme} label={t(key)}>
-          <ModalText theme={theme}>{action === "edit" ? [old ?? "—", next ?? "—"].join(" → ") : next ?? old}</ModalText>
+          <ModalText theme={theme}>{next ?? old}</ModalText>
         </EventReadField>;
       })}
   </View>;

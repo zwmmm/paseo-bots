@@ -16,6 +16,8 @@ export function ApprovalSettings({ theme }: PluginSurfaceProps) {
           onValueChange={(approveSkillChanges) => { void settings.save({ ...settings.values, approveSkillChanges }, settings.revision); }} />
         <SettingsSwitch label={t("approveTaskChanges")} hint={t("approveTaskChangesHint")} value={settings.values.approveTaskChanges} disabled={settings.saving}
           onValueChange={(approveTaskChanges) => { void settings.save({ ...settings.values, approveTaskChanges }, settings.revision); }} />
+        <SettingsSwitch label={t("approveMcpChanges")} hint={t("approveMcpChangesHint")} value={settings.values.approveMcpChanges} disabled={settings.saving}
+          onValueChange={(approveMcpChanges) => { void settings.save({ ...settings.values, approveMcpChanges }, settings.revision); }} />
         <SettingsSwitch label={t("autoExtractMemories")} hint={t("autoExtractHint")} value={settings.values.autoExtractMemories} disabled={settings.saving}
           onValueChange={(autoExtractMemories) => { void settings.save({ ...settings.values, autoExtractMemories }, settings.revision); }} />
         <SettingsRow label={t("approvalScope")} />

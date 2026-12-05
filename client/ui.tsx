@@ -101,21 +101,22 @@ export function Portrait({ bot, size = 36 }: { bot: Pick<Bot, "portrait" | "colo
   );
 }
 
-export function Button({ theme, label, onPress, icon, primary, danger, disabled, iconOnly, busy, quiet, outline, accessibleLabel }: {
+export function Button({ theme, label, onPress, icon, primary, danger, disabled, iconOnly, busy, quiet, outline, accessibleLabel, compact }: {
   theme: Theme; label: string; onPress(): void; icon?: string; primary?: boolean; danger?: boolean;
-  disabled?: boolean; iconOnly?: boolean; busy?: boolean; quiet?: boolean; outline?: boolean; accessibleLabel?: string;
+  disabled?: boolean; iconOnly?: boolean; busy?: boolean; quiet?: boolean; outline?: boolean; accessibleLabel?: string; compact?: boolean;
 }) {
   const { colors } = theme;
   const { fontFamily, fontSize, target } = useUiMetrics();
+  const size = compact ? Math.max(28, Math.ceil(fontSize * 1.4)) : target;
   const [focused, setFocused] = useState(false);
   const filled = primary && !danger;
   const tint = filled ? colors.accentForeground : danger && primary ? colors.statusDanger
     : quiet || iconOnly ? colors.foregroundMuted : colors.foreground;
   return (
     <Pressable accessibilityRole="button" accessibilityLabel={accessibleLabel ?? label} accessibilityState={{ disabled: disabled || busy, busy }}
-      disabled={disabled || busy} onPress={onPress} onFocus={() => setFocused(true)} onBlur={() => setFocused(false)}
+      disabled={disabled || busy} hitSlop={compact ? 8 : undefined} onPress={onPress} onFocus={() => setFocused(true)} onBlur={() => setFocused(false)}
       style={({ pressed, hovered }: PressableStateCallbackType & { hovered?: boolean }) => ({
-        ...row, justifyContent: "center", maxWidth: "100%", minHeight: target, minWidth: target, paddingHorizontal: iconOnly ? 0 : 12,
+        ...row, justifyContent: "center", maxWidth: "100%", minHeight: size, minWidth: size, paddingHorizontal: iconOnly ? 0 : compact ? 8 : 12,
         backgroundColor: filled ? colors.accent : pressed || hovered ? colors.surface2 : iconOnly || quiet || outline ? "transparent" : colors.surface1,
         borderWidth: 1, borderRadius: 8,
         borderColor: focused && !primary ? colors.accent : danger && primary ? colors.statusDanger : iconOnly || quiet || filled ? "transparent" : outline ? colors.foregroundMuted : colors.border,
@@ -126,7 +127,8 @@ export function Button({ theme, label, onPress, icon, primary, danger, disabled,
         borderWidth: 2, borderRadius: 11, borderColor: colors.foreground,
       }} />}
       {busy ? <ActivityIndicator size={14} color={tint} /> : icon && <Icon name={icon} size={16} color={tint} />}
-      {!iconOnly && <Text style={{ flexShrink: 1, color: tint, fontWeight: primary ? "600" : "500", fontFamily, fontSize }}>{label}</Text>}
+      {!iconOnly && <Text style={{ flexShrink: 1, color: tint, fontWeight: primary ? "600" : "500", fontFamily,
+        fontSize: compact ? Math.max(10, fontSize - 2) : fontSize }}>{label}</Text>}
     </Pressable>
   );
 }

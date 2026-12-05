@@ -1,3 +1,4 @@
+import { mcpChange, mcpEntry, mcpReview, mcpStatus } from "./private-mcp.ts";
 import { defineRpc, defineSubscription } from "@getpaseo/plugin";
 import { z } from "zod";
 import { eventConnection, eventTask as eventTriggerTask, eventTaskMutations, eventTaskReview } from "./event-tasks.ts";
@@ -262,6 +263,8 @@ export const assistantRpc = defineRpc({
     z.object({ op: z.literal("update"), id: botId, profile: profile.partial({ name: true }), hostId: id.optional() }),
     z.object({ op: z.literal("get"), id: botId, hostId: id.optional() }),
     z.object({ op: z.literal("delete"), id: botId, hostId: id.optional() }),
+    z.object({ op: z.literal("mcp"), id: botId, hostId: id.optional(),
+      change: z.union([z.strictObject({ action: z.enum(["list", "reopen"]) }), mcpChange]) }),
     z.object({ op: z.literal("open"), id: botId, hostId: id.optional() }),
     z.object({ op: z.literal("viewed"), id: botId, agentId: id, resultId: id, hostId: id.optional() }),
     z.object({ op: z.literal("memory"), id: botId, change: memoryAction, hostId: id.optional() }),
@@ -272,6 +275,7 @@ export const assistantRpc = defineRpc({
   output: z.object({
     agentOptions: agentOptions.optional(), bots: z.array(bot).optional(), bot: bot.optional(), agent: agentRef.optional(), memories: z.array(memory).optional(),
     skills: z.array(skill).optional(), tasks: z.array(task).optional(), error: z.string().optional(),
+    mcpServers: z.array(mcpEntry).optional(), mcpStatus: mcpStatus.optional(),
     eventTriggers: z.array(eventTriggerTask).optional(), savedEventTask: eventTriggerTask.optional(), eventConnection: eventConnection.optional(),
     hubEventsSupported: z.literal(true).optional(), eventTasks: z.array(eventTask).optional(), hubReview: hubBindingPreview.extend({ id }).optional(),
     hubTriggers: z.array(hubTrigger).optional(), hubUrl: z.url().optional(),
@@ -282,7 +286,7 @@ export const assistantRpc = defineRpc({
   }),
 });
 const changeTarget = z.union([z.literal("list"),
-  z.object({ id: botId, area: z.enum(["profile", "details", "skills", "tasks"]), hostId: id.optional() }),
+  z.object({ id: botId, area: z.enum(["profile", "details", "skills", "tasks", "mcp"]), hostId: id.optional() }),
 ]);
 export type ChangeTarget = z.infer<typeof changeTarget>;
 export const assistantChanges = defineSubscription({
@@ -295,6 +299,7 @@ const skillManagementReview = z.object({
   action: z.enum(["enable", "disable", "restore", "delete", "import"]),
   owner: name,
   skills: z.array(skill),
+  currentContent: z.string().optional(),
   restoredContent: z.string().optional(),
 });
 const taskChangeReview = z.object({
@@ -316,16 +321,17 @@ const reviewDraft = z.object({ id }).and(z.discriminatedUnion("kind", [
   z.object({ kind: z.literal("bot.edit"), before: profileResult, after: profileResult }),
   z.object({ kind: z.literal("skill.create"), skill: skillId, owner: name, after: z.string() }),
   z.object({ kind: z.literal("skill.edit"), skill: skillId, owner: name, before: z.string(), after: z.string() }),
-  skillManagementReview, taskChangeReview, hubBindingPreview, eventTaskReview,
+  skillManagementReview, taskChangeReview, hubBindingPreview, eventTaskReview, mcpReview,
 ]));
 const reviewReceipt = z.object({
-  id, name: z.string(), state: z.enum(["confirmed", "queued", "discarded", "replaced"]),
+  id, name: z.string(), state: z.enum(["confirmed", "queued", "discarded", "replaced", "expired"]),
   created: z.literal(true).optional(),
+  mcp: z.object({ action: mcpReview.shape.action, botName: z.string(), pendingReopen: z.boolean().optional() }).optional(),
   hubAction: z.enum(["bind", "unbind"]).optional(),
   eventTask: z.object({ botId, taskId: z.uuid(), source: z.enum(["webhook", "github", "paseo"]), waiting: z.boolean() }).optional(),
 });
 export const reviewRow = reviewReceipt.extend({
-  state: z.enum(["pending", "confirmed", "queued", "discarded", "replaced", "anchor"]),
+  state: z.enum(["pending", "confirmed", "queued", "discarded", "replaced", "expired", "anchor"]),
   conflict: z.boolean().optional(), anchorId: id.optional(), receipts: z.array(reviewReceipt).optional(),
 });
 export const REVIEW_KIND = "bot-change-review";

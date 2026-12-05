@@ -8,15 +8,16 @@ import { BotProfileFields } from "./bot-profile-fields";
 import type { ColorValidation } from "./color-picker";
 import { assistantErrorKey, useAssistantData } from "./data";
 import { agentConfigErrorField, changedAgentConfigError } from "./review-content";
-import { ReviewPanel, reviewLabels, reviewObjectName } from "./review-panel";
+import { ReviewDialog } from "./review-dialog";
+import { DialogReviewContent, ReviewPanel, reviewLabels, reviewObjectName, usesReviewDialog } from "./review-panel";
 import { messages } from "./strings";
-import { ModalText, UiMetrics, useFloatingMessage, wrapRow, type Theme } from "./ui";
-import { observeChatViewport, reviewFocus } from "./web";
+import { ActionBar, Button, ModalLoading, Status, ModalText, UiMetrics, useFloatingMessage, wrapRow, type Theme } from "./ui";
+import { focusFirstControl, observeChatViewport, reviewChangeControl, reviewFocus, reviewKeyboardNavigation } from "./web";
 
 type Resolve = "confirm" | "discard" | "retry";
 type RowProps = PluginTimelineItemProps<ReviewRow>;
 const rowLabels = {
-  pending: "reviewExpired", confirmed: "reviewConfirmed", queued: "reviewQueued", discarded: "reviewDiscarded", replaced: "reviewReplaced",
+  pending: "reviewExpired", confirmed: "reviewConfirmed", queued: "reviewQueued", discarded: "reviewDiscarded", replaced: "reviewReplaced", expired: "reviewExpired",
 } as const;
 const taskConfigErrors = new Set(["TASK_AGENT_UNAVAILABLE", "TASK_MODE_REQUIRED", "TASK_PROMPT_REQUIRED", "TASK_CADENCE_UNSUPPORTED"]);
 
@@ -26,6 +27,7 @@ export function installReviews(client: PluginClientContext, cache: QueryClient) 
   const resolvedAnchors = new Map<string, ReviewRow>();
   const pills = new Map<string, PluginButtonRegistration<ReturnType<typeof messages.message>>>();
   const revealing = new Set<string>();
+  const keyboardNavigations = new Map<string, NonNullable<ReturnType<typeof reviewKeyboardNavigation>> & { draftId: string }>();
   const submitting = new Map<string, ReviewScope>();
   const lists = new WeakMap<ReviewScope, ReturnType<typeof load>>();
   const listeners = new Set<() => void>();
@@ -85,14 +87,25 @@ export function installReviews(client: PluginClientContext, cache: QueryClient) 
         button: { title, icon: "FilePenLine", behavior: { kind: "action", async onPress() {
           const scope = scopes?.get(agentId);
           if (!scope || revealing.has(agentId) || submitting.has(agentId)) return;
+          keyboardNavigations.get(agentId)?.navigation.abort();
+          const keyboard = reviewKeyboardNavigation();
+          if (keyboard) {
+            keyboardNavigations.set(agentId, { ...keyboard, draftId: scope.draftIds[0] });
+            keyboard.navigation.signal.addEventListener("abort", () => keyboardNavigations.delete(agentId), { once: true });
+            if (finishKeyboardNavigation(scope)) return;
+          }
           const focus = reviewFocus(anchors.get(scope.anchorId));
           if (focus?.visible) {
-            focus.reveal(true);
+            focus.reveal(!keyboard);
             return;
           }
           revealing.add(agentId);
           try {
-            await client.rpc(reviewRpc, { botId: scope.botId, agentId, op: "reveal", anchorId: scope.anchorId });
+            const result = await client.rpc(reviewRpc, { botId: scope.botId, agentId, op: "reveal", anchorId: scope.anchorId });
+            if (result.error) keyboard?.navigation.abort();
+          } catch (error) {
+            keyboard?.navigation.abort();
+            throw error;
           } finally {
             revealing.delete(agentId);
           }
@@ -101,11 +114,34 @@ export function installReviews(client: PluginClientContext, cache: QueryClient) 
     }
   }
 
+  function finishKeyboardNavigation(scope: ReviewScope, inline = false) {
+    const { agentId, anchorId } = scope;
+    const request = keyboardNavigations.get(agentId);
+    if (!request || request.draftId !== scope.draftIds[0] || scopes?.get(agentId)?.anchorId !== anchorId) return false;
+    const anchor = anchors.get(anchorId);
+    const control = reviewChangeControl(anchor);
+    const inlineFocus = inline ? reviewFocus(anchor) : undefined;
+    if (!control && !inlineFocus?.visible) return false;
+    const [focused] = client.composers({ focused: true });
+    request.navigation.abort();
+    if (!request.canFocus() || !focused || focused !== client.composers({ agentId })[0]) return false;
+    if (control) {
+      control.scrollIntoView({ block: "nearest" });
+      control.focus({ preventScroll: true });
+    } else if (inlineFocus) {
+      inlineFocus.reveal(true);
+    }
+    return true;
+  }
+
   const stop = client.subscribe(reviewChanges, {}, ({ scopes: next }) => {
     scopes = new Map(next.map((scope) => {
       const previous = scopes?.get(scope.agentId);
       return [scope.agentId, previous?.anchorId === scope.anchorId && previous.revision === scope.revision ? previous : scope];
     }));
+    for (const [agentId, request] of keyboardNavigations) {
+      if (scopes.get(agentId)?.draftIds[0] !== request.draftId) request.navigation.abort();
+    }
     syncPills();
     emit();
   });
@@ -138,6 +174,13 @@ export function installReviews(client: PluginClientContext, cache: QueryClient) 
             </ModalText>
           </EventNotice>;
         }
+        if (item.mcp) {
+          const label = item.state === "confirmed" ? (item.mcp.action === "delete" ? "mcpDeleted" : "mcpSaved") : rowLabels[item.state];
+          return <EventNotice key={item.id} theme={theme} testID="bot-mcp-receipt" title={t(label)}>
+            <ModalText theme={theme} muted>{item.mcp.botName} · {item.name}
+              {item.mcp.pendingReopen ? " · " + t("mcpPending") : ""}</ModalText>
+          </EventNotice>;
+        }
         const label = item.created ? "reviewCreated"
           : item.hubAction && item.state === "confirmed" ? (item.hubAction === "bind" ? "hubBound" : "hubUnbound")
           : rowLabels[item.state];
@@ -159,26 +202,30 @@ export function installReviews(client: PluginClientContext, cache: QueryClient) 
     const lastFocus = useRef<ReturnType<typeof reviewFocus>>(undefined);
     const restoreFocus = useRef<ReturnType<typeof reviewFocus>>(undefined);
     const previousId = useRef(draftId);
+    const [dialogOpen, setDialogOpen] = useState(false);
 
     useLayoutEffect(() => {
       if (anchor.current) anchors.set(scope.anchorId, anchor.current);
+      finishKeyboardNavigation(scope);
       return () => { anchors.delete(scope.anchorId); };
-    }, [scope.anchorId]);
+    }, [scope]);
     useLayoutEffect(() => {
       if (draftId === previousId.current) return;
       previousId.current = draftId;
+      if (scope.conflictId !== draftId) setDialogOpen(false);
       const focus = restoreFocus.current ?? lastFocus.current;
       restoreFocus.current = undefined;
       const [focused] = client.composers({ focused: true });
       if (focus?.ownsFocus() && focused && focused === client.composers({ agentId })[0]) focus.reveal(true);
-    }, [agentId, draftId]);
+    }, [agentId, draftId, scope.conflictId]);
 
     return <View ref={anchor} tabIndex={-1} testID="paseo-bots-review-anchor"
       onFocus={() => { lastFocus.current = reviewFocus(anchor.current); }}
       onBlur={() => { lastFocus.current = undefined; }}>
       <QueryClientProvider client={cache}>
-        <ReviewCard key={draftId} {...{ theme, host, scope, locked, client, loadDrafts, acceptReceipt }}
+        <ReviewCard key={draftId} {...{ theme, host, scope, locked, client, loadDrafts, acceptReceipt, dialogOpen, setDialogOpen }}
           id={draftId} row={draftId === row?.id ? row : undefined}
+          onNavigationReady={(inline) => { finishKeyboardNavigation(scope, inline); }}
           submit={(run) => {
             const focus = reviewFocus(anchor.current);
             return submit(agentId, draftId, run, (finished) => {
@@ -194,6 +241,7 @@ export function installReviews(client: PluginClientContext, cache: QueryClient) 
     for (const pill of pills.values()) pill.remove();
     pills.clear();
     anchors.clear();
+    for (const request of keyboardNavigations.values()) request.navigation.abort();
     resolvedAnchors.clear();
     scopes = null;
     submitting.clear();
@@ -201,18 +249,27 @@ export function installReviews(client: PluginClientContext, cache: QueryClient) 
   } };
 }
 
-function ReviewCard({ client, id, row, scope, theme, host, locked, loadDrafts, submit, acceptReceipt }: {
+function ReviewCard({ client, id, row, scope, theme, host, locked, loadDrafts, submit, acceptReceipt, dialogOpen, setDialogOpen, onNavigationReady }: {
   client: PluginClientContext; id: string; row?: ReviewRow; scope: ReviewScope; theme: Theme; host: RowProps["host"];
-  locked: boolean;
+  locked: boolean; dialogOpen: boolean; setDialogOpen(open: boolean): void;
   loadDrafts(scope: ReviewScope): Promise<{ drafts: ReviewDraft[]; error?: string }>;
   submit(run: () => Promise<boolean>): Promise<void>;
   acceptReceipt(anchor: ReviewRow): void;
+  onNavigationReady(inline: boolean): void;
 }) {
   const data = useAssistantData();
   const { t } = data;
   const showError = useFloatingMessage();
   const { height } = useWindowDimensions();
   const card = useRef<View>(null);
+  const dialogNotice = useRef<View>(null);
+  const restoreDialogFocus = useRef(false);
+  useLayoutEffect(() => {
+    if (!dialogOpen && restoreDialogFocus.current) {
+      restoreDialogFocus.current = false;
+      focusFirstControl(dialogNotice.current);
+    }
+  }, [dialogOpen]);
   const [viewport, setViewport] = useState<number>();
   useEffect(() => observeChatViewport(card.current, setViewport), []);
   const maxHeight = Math.floor((Platform.OS === "web" ? viewport ?? height : height) * 0.72);
@@ -234,6 +291,9 @@ function ReviewCard({ client, id, row, scope, theme, host, locked, loadDrafts, s
   const colorValidation = useRef<ColorValidation>(null);
   const active = draft;
   const profile = active?.kind === "bot.create" && !active.created ? edited ?? active.after : undefined;
+  useLayoutEffect(() => {
+    if (dialogNotice.current || active) onNavigationReady(!dialogNotice.current);
+  }, [active, onNavigationReady]);
 
   useEffect(() => {
     let mounted = true;
@@ -297,6 +357,7 @@ function ReviewCard({ client, id, row, scope, theme, host, locked, loadDrafts, s
         }
         const next = result.drafts.find((item) => item.id === id);
         if (result.anchor) acceptReceipt(result.anchor);
+        if (dialogOpen && !next && !result.replacementId) setDialogOpen(false);
         setDraft(next);
         return !next;
       } catch {
@@ -319,6 +380,46 @@ function ReviewCard({ client, id, row, scope, theme, host, locked, loadDrafts, s
   const agentField = profile ? agentConfigErrorField(error) : undefined;
   const agentIssue = agentField && error && error !== "reviewExpired" ? { field: agentField, text: t(error) } : undefined;
   const errorText = loadFailed ? t("failed") : !agentIssue && error && error !== "reviewExpired" ? t(error) : "";
+  const dialogDraft = active && usesReviewDialog(active) ? active : undefined;
+  const mcp = active?.kind === "mcp.change" ? active : row?.mcp;
+  const changed = scope.conflictId === id || row?.conflict;
+  if (dialogDraft || mcp || dialogOpen) {
+    const mcpTitle = mcp && ({ create: "mcpReviewAdd", edit: "mcpReviewEdit", delete: "mcpReviewDelete" } as const)[mcp.action];
+    const label = title ?? t(mcpTitle ?? "reviewOpen");
+    const labels = dialogDraft && reviewLabels(dialogDraft);
+    const disabled = locked || loading || loadFailed || error === "reviewExpired";
+    const owner = mcp?.botName ?? (dialogDraft?.kind === "bot.edit" ? dialogDraft.before.name
+      : dialogDraft?.kind === "skill.edit" || dialogDraft?.kind === "skill.manage" ? dialogDraft.owner : name);
+    return <>
+      <View ref={dialogNotice} testID="paseo-bots-review-trigger">
+        <EventNotice theme={theme} testID={mcp ? "bot-mcp-review" : "paseo-bots-change-review"} title={label}
+          action={<Button theme={theme} label={t("reviewViewChanges")} outline onPress={() => setDialogOpen(true)} />}>
+          <ModalText theme={theme} muted>{[mcp?.botName, name, t(state)].filter(Boolean).join(" · ")}</ModalText>
+        </EventNotice>
+      </View>
+      <ReviewDialog open={dialogOpen} title={label}
+        owner={[owner, host.label?.trim() || host.id].filter(Boolean).join(" · ")}
+        closeLabel={t("reviewClose")} theme={theme} onClose={() => {
+          if (locked) return;
+          restoreDialogFocus.current = true;
+          setDialogOpen(false);
+        }}>
+        {!dialogDraft && (loading || locked) && <ModalLoading theme={theme} label={t("loading")} />}
+        {dialogDraft && <DialogReviewContent draft={dialogDraft} {...{ theme, t }} />}
+        {dialogDraft && changed && <View accessibilityLiveRegion="polite">
+          <ModalText theme={theme}>{t(mcp ? "mcpReviewRecheck" : "reviewRecheck")}</ModalText>
+        </View>}
+        <Status theme={theme} text={error === "reviewExpired" ? t("reviewExpired") : errorText} />
+        {loadFailed ? <Button theme={theme} label={t("retry")} onPress={() => setAttempt((count) => count + 1)} />
+          : labels && <ActionBar>
+            <Button theme={theme} label={t("reviewDiscard")} outline disabled={disabled} busy={pending === "discard"}
+              onPress={() => void resolve("discard")} />
+            <Button theme={theme} label={t(labels.confirm)} primary danger={mcp?.action === "delete"} disabled={disabled}
+              busy={pending === "confirm"} onPress={() => void resolve("confirm")} />
+          </ActionBar>}
+      </ReviewDialog>
+    </>;
+  }
   const identity = <ModalText theme={theme} strong numberOfLines={2}>{name || t("reviewOpen")}</ModalText>;
   const status = <ModalText theme={theme} muted size="caption">{t(state)}</ModalText>;
   const action = title && <ModalText theme={theme} muted size="caption">{title}</ModalText>;
@@ -350,7 +451,7 @@ function ReviewCard({ client, id, row, scope, theme, host, locked, loadDrafts, s
       }}
       compact={width !== undefined && width < 440} onExpand={() => { showDetails.current = true; }}
       loading={loading && !active} disabled={locked || loading || loadFailed || error === "reviewExpired"}
-      changed={scope.conflictId === id || row?.conflict}
+      changed={changed}
       error={errorText}
       profileFields={profile && <BotProfileFields {...{ theme, data, profile, nameError, nameFocusRequest, colorValidation, agentFocusRequest, agentIssue }} hostId={host.id}
         hostField={<ModalText theme={theme}>{host.label?.trim() || host.id || t("reviewHostUnselected")}</ModalText>}

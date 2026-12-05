@@ -4,6 +4,7 @@ import { basename, dirname, isAbsolute, join, relative, sep } from "node:path";
 import { execCommand } from "@getpaseo/plugin/server";
 import { parseDocument } from "yaml";
 import type { Skill, SkillManagementChange, SkillManagementReview } from "../shared/bots";
+import { skillFrontMatter } from "../shared/skill-markdown.ts";
 import { isWindowsDeviceName } from "./windows-filenames.ts";
 
 const validName = /^[a-z0-9]+(?:-[a-z0-9]+)*$/;
@@ -40,10 +41,8 @@ async function exists(path: string) {
   }
 }
 
-const frontMatter = /^---\r?\n([\s\S]*?)\r?\n---(?:\r?\n|$)/;
-
 function metadata(markdown: string) {
-  const header = frontMatter.exec(markdown);
+  const header = skillFrontMatter.exec(markdown);
   const document = parseDocument(header?.[1] ?? "{}");
   const field = (key: string) => {
     const value = document.get(key);
@@ -230,11 +229,13 @@ export function createSkills(workspace: string, protectedRoot?: string) {
       restoredContent = await readFile(join(backupPath, input.id + ".md"), "utf8");
     }
     if (input.action === "toggle" && input.enabled === skill.enabled) throw new Error("REVIEW_NO_CHANGES");
+    const revision = await readFile(join(path, "SKILL.md"), "utf8");
     const preview: SkillManagementReview = {
       kind: "skill.manage", owner, skills: [skill], restoredContent,
+      ...(input.action === "restore" && { currentContent: revision }),
       action: input.action === "toggle" ? input.enabled ? "enable" : "disable" : input.action,
     };
-    return { preview, revision: await readFile(join(path, "SKILL.md"), "utf8") };
+    return { preview, revision };
   }
   async function copyImported(picked: { path: string; skill: Skill; body?: string }[]) {
     for (const { skill } of picked) if (await locate(skill.id)) throw new Error("SKILL_EXISTS");
@@ -252,7 +253,7 @@ export function createSkills(workspace: string, protectedRoot?: string) {
         if (body !== undefined) {
           const file = join(stage, skill.id, "SKILL.md");
           const original = await readFile(file, "utf8");
-          const header = frontMatter.exec(original)?.[0];
+          const header = skillFrontMatter.exec(original)?.[0];
           if (!header) throw new Error("INVALID_SKILL_SOURCE");
           await writeFile(file, header + (header.endsWith("\n") ? "\n" : "\n\n") + body + "\n");
         }

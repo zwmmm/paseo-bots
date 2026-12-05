@@ -102,6 +102,9 @@ test("Bot edits can be restored and cannot overwrite a user-created Skill", asyn
   await skills.write({ id: "bot", description: "Bot", body: "First" }, "bot", true);
   await skills.write({ id: "bot", description: "Revision", body: "Second" }, "bot", false);
   assert.equal((await skills.list()).find((item) => item.id === "bot").canRestore, true);
+  const { preview } = await skills.inspectSkillChange({ action: "restore", id: "bot" }, "Review Bot");
+  assert.match(preview.currentContent, /^---\n[^]*description: Revision[^]*\n---\n\nSecond\n$/);
+  assert.match(preview.restoredContent, /^---\n[^]*description: Bot[^]*\n---\n\nFirst\n$/);
   await skills.restore("bot", "user");
   assert.equal((await skills.list()).find((item) => item.id === "bot").body, "First");
 });

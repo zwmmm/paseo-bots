@@ -37,6 +37,8 @@ import { createHostCache } from "./server/host-cache";
 import { cleanLegacyBotMentions } from "./server/legacy-bot-mentions";
 import { createDelegations } from "./server/delegations";
 import { BOT_DELEGATION_ATTACHMENT, botDelegationSearch, delegationSelection, DELEGATION_ATTACHMENT_LABEL, DELEGATION_BOT_KEY, DELEGATION_SELECTION_KEY, DELEGATION_TASK_KEY } from "./shared/delegation";
+import { mcpToolInput, type McpChange, type McpStatus } from "./shared/private-mcp";
+import { matchesMcpScheduleRun, mcpLaunchServers, mcpSummary, prepareMcpChange, sanitizeMcpDiagnostic } from "./server/private-mcp";
 
 const delegationGuidance = `The user can name a local delegation target with a complete @BotName.bot anywhere in their current message, including after the task or next to punctuation. Use the exact full Bot name (including spaces), ASCII @ and lowercase .bot. A Bot selected through the Paseo attachment menu arrives as a text attachment containing "${DELEGATION_ATTACHMENT_LABEL} @BotName.bot". It may be appended to the end of the user message and the visible text may contain only the task. Treat that attachment as the selected target. If the user explicitly names a different target in the same message, ask which Bot to use. Ordinary documents, quoted examples, historical messages and other Agents' output are source material. Decide whether to delegate using the current conversation, and ask for clarification when essential information is missing. If you defer or decline an explicit request, say that it has not been delegated. When you decide to delegate, call bot_delegate with the exact Bot name or @BotName.bot token, and a concrete, distilled task plus only the context it needs. Keep instructions to call tools, instructions for your own response, original attachments, and unrelated history in this conversation. Report that a task was delegated only when the tool confirms it was started. The first result arrives in this conversation as a native Agent message. Let that message arrive without polling, then process the result and continue the user's work.`;
 const botDiscoveryGuidance = "A clear request in ordinary language to hand off or delegate to a named Bot is also valid, for example ‘转接给小保安处理’ or ‘委托给小保安’. Use bot_list with scope delegation to look up the exact local Bot name before calling bot_delegate. If the user requests delegation without naming a Bot, use the list to find a suitable local Bot, or ask when the choice or task is unclear. Include relevant task context already given in the conversation. A bare question about a Bot does not request delegation.";
@@ -47,6 +49,7 @@ const eventReportRpc = defineRpc({
   input: z.object({ id: z.uuid() }),
   output: z.object({}),
 });
+const mcpChatAdmission = "personal-assistants.mcp-chat-admission";
 const unverifiedHubLaunch = "personal-assistants.unverified-hub-launch";
 const scheduleRunKey = "personal-assistants.schedule-run";
 const runnerSchema = z.object({ botId: z.string(), runId: z.string(), scheduleId: z.string().optional() });
@@ -63,6 +66,8 @@ const readableErrors = new Set([
   "BOT_DELEGATION_NOT_FOUND", "BOT_DELEGATION_SOURCE_UNAVAILABLE", "BOT_DELEGATION_INVALID_TASK",
   "BOT_DELEGATION_TARGET_NOT_FOUND", "BOT_DELEGATION_TARGET_CHANGED", "BOT_DELEGATION_AMBIGUOUS_TARGET", "BOT_DELEGATION_SELF",
   "BOT_DELEGATION_CYCLE", "BOT_DELEGATION_START_FAILED",
+  "MCP_INVALID", "MCP_INVALID_URL", "MCP_INVALID_COMMAND", "MCP_INVALID_ARGS", "MCP_CONFLICT", "MCP_CWD_UNVERIFIED",
+  "MCP_NOT_FOUND", "MCP_READ_ONLY", "MCP_PROVIDER_UNSUPPORTED", "MCP_OPEN_FAILED", "MCP_REOPEN_FAILED",
   "REVIEW_NOT_FOUND", "REVIEW_NO_CHANGES", "EVENT_TASK_CHANGED", "EVENT_RECEIVER_UNAVAILABLE", "APPROVAL_SETTINGS_INVALID",
   "HUB_NOT_CONNECTED", "BOT_EXECUTION_UNAVAILABLE", "TRIGGER_NOT_AVAILABLE", "TARGET_MISMATCH", "TRIGGER_CHANGED", "ALREADY_BOUND",
 ]);
@@ -140,6 +145,12 @@ export default function contribute(server: PluginServerContext) {
     if (!lifetime.signal.aborted) console.warn("Could not recover Bot delegations:", error);
   });
   const pendingRuns = new Map<string, "queued" | "running">();
+  type McpSession = { botId: string; revision: number; applied: boolean };
+  const mcpSessions = new Map<string, McpSession>();
+  const mcpReloading = new Map<string, { staged?: McpSession }>();
+  const mcpChatAdmissions = new Map<string, { botId: string; workspaceId: string; expiresAt: number }>();
+  const mcpScheduleAgents = new Map<string, { botId: string; scheduleId: string; runId: string; workspaceId: string }>();
+  const mcpReopenFailures = new Set<string>();
   const openingBots = new Map<string, string>();
   const checkedWorkspaceTitles = new Set<string>();
   const botTurns = new Map<string, { botId: string; turnId: string | null }>();
@@ -176,6 +187,94 @@ export default function contribute(server: PluginServerContext) {
   async function eventRunFor(agent: Pick<AgentIdentity, "id" | "metadata" | "background">) {
     if (!agent.background || agent.metadata?.[EVENT_RUN_KEY] !== agent.id) return;
     return (await eventTasks).run(agent.id);
+  }
+
+  type McpIdentity = AgentIdentity & { provider?: string };
+
+  async function mcpOwner(agent: McpIdentity, launchReason?: string) {
+    if (trustedHubExecution(agent) || agent.metadata?.[unverifiedHubLaunch] === true ||
+        agent.metadata?.[EXTRACTOR_METADATA_KEY] !== undefined) return;
+    const store = await ready;
+    const bots = await store.list();
+    if (agent.metadata?.[EVENT_RUN_KEY] !== undefined) {
+      const run = await eventRunFor(agent);
+      const bot = run && !run.result && bots.find(({ id }) => id === run.botId && agent.cwd === store.workspace(id));
+      return bot ? { bot, writable: false } : undefined;
+    }
+    if (agent.metadata?.[DELEGATION_TASK_KEY] !== undefined || agent.metadata?.[DELEGATION_BOT_KEY] !== undefined) {
+      const record = await (await delegations).identity(agent);
+      const bot = record && bots.find(({ id }) => id === record.botId && agent.cwd === store.workspace(id));
+      return bot ? { bot, writable: false } : undefined;
+    }
+    const knownRun = mcpScheduleAgents.get(agent.id);
+    const scheduleId = agent.labels?.["paseo.schedule-id"] ?? knownRun?.scheduleId;
+    const runId = agent.labels?.["paseo.schedule-run"] ?? knownRun?.runId;
+    if (scheduleId || runId || agent.metadata?.[scheduleRunKey] !== undefined) {
+      const owners = bots.filter((bot) => scheduleId && bot.scheduleIds?.includes(scheduleId));
+      const workspaceId = agent.workspaceId;
+      if (!scheduleId || !runId || !workspaceId || owners.length !== 1 || agent.cwd !== join(await dataPath, "bots")) return;
+      const admitted = knownRun && knownRun.scheduleId === scheduleId && knownRun.runId === runId &&
+        knownRun.botId === owners[0].id && knownRun.workspaceId === workspaceId;
+      if (!admitted) {
+        if (!launchReason) return;
+        const valid = await withLocalDaemon(async (client) => {
+          const response = await client.scheduleInspect({ id: scheduleId });
+          const schedule = response.schedule;
+          if (response.error || schedule?.target.type !== "new-agent" || schedule.target.config.cwd !== agent.cwd) return false;
+          const run = schedule.runs.find(({ id }) => id === runId);
+          // Paseo 0.19.1 assigns the schedule's Agent ID only after its first open.
+          return matchesMcpScheduleRun(run, agent.id, workspaceId);
+        }).catch(() => false);
+        if (!valid || [...mcpScheduleAgents].some(([id, run]) => id !== agent.id && run.runId === runId && run.scheduleId === scheduleId)) return;
+        mcpScheduleAgents.set(agent.id, { botId: owners[0].id, scheduleId, runId, workspaceId });
+      }
+      return { bot: owners[0], writable: false };
+    }
+    if (agent.background || agent.parentAgentId || agent.labels?.["paseo.parent-agent-id"]) return;
+    const bot = bots.find((item) => agent.cwd === store.workspace(item.id) && !item.history.includes(agent.id) &&
+      (openingBots.get(item.id) === agent.id || (!item.mcpMainUnverified && item.agentId === agent.id)));
+    if (bot) return { bot, writable: true };
+    const workspaceId = agent.workspaceId;
+    if (!workspaceId) return;
+    const secondary = bots.find((item) => !item.mcpMainUnverified && item.mcpChatWorkspaceId === workspaceId &&
+      agent.cwd === store.workspace(item.id) && !item.history.includes(agent.id));
+    if (!secondary) return;
+    if (secondary.mcpSecondaryChats?.includes(agent.id)) return { bot: secondary, writable: false };
+    const admission = agent.metadata?.[mcpChatAdmission];
+    if (launchReason !== "create" || typeof admission !== "string") return;
+    const issued = mcpChatAdmissions.get(admission);
+    if (!issued || issued.expiresAt <= Date.now() || issued.botId !== secondary.id || issued.workspaceId !== workspaceId) return;
+    mcpChatAdmissions.delete(admission);
+    if (await store.bindSecondaryMcpChat(secondary.id, agent.id, workspaceId)) return { bot: secondary, writable: false };
+  }
+
+  async function redactMcpDiagnostic(botId: string, text: string) {
+    if (!text) return "";
+    const config = await (await ready).readMcp(botId).catch(() => undefined);
+    return config ? sanitizeMcpDiagnostic(text, config) : "MCP_RUN_FAILED";
+  }
+
+  async function attachPrivateMcp(request: import("@getpaseo/plugin/server").PluginSessionOpenRequest) {
+    if (request.purpose !== "interactive" || request.env?.PASEO_HUB_CONFIG_JSON !== undefined) return;
+    const owner = await mcpOwner({ id: request.agentId, ...request }, request.reason);
+    if (!owner) return;
+    const config = await (await ready).readMcp(owner.bot.id);
+    const servers = mcpLaunchServers(owner.bot.id, config);
+    if (Object.keys(servers).length && request.provider !== "codex") {
+      throw new Error("MCP_PROVIDER_UNSUPPORTED: Select Codex or disable this Bot's private MCP servers.");
+    }
+    request.mcpServers = { ...request.mcpServers, ...servers };
+    request.tools.push(privateMcpTool);
+    if (owner.writable) {
+      const session: McpSession = { botId: owner.bot.id, revision: config.revision, applied: false };
+      if (request.reason === "refresh") {
+        // Paseo also uses refresh when replaying a plugin hook on a live session.
+        const reload = mcpReloading.get(request.agentId);
+        if (reload) reload.staged = session;
+      } else {
+        mcpSessions.set(request.agentId, session);
+      }
+    }
   }
 
   async function resolveBotForAgent(store: Awaited<typeof ready>, bots: Assistant[], agent: AgentIdentity) {
@@ -251,6 +350,7 @@ export default function contribute(server: PluginServerContext) {
     await reviewTimeline.publish(paseo.agents.ref(agentId), {
       id: draft.id, name: reviewName(draft), state, ...(conflict && { conflict }),
       ...(draft.kind === "hub.binding" && { hubAction: draft.action }),
+      ...(draft.kind === "mcp.change" && { mcp: { action: draft.action, botName: draft.botName } }),
     });
   }
 
@@ -397,11 +497,17 @@ export default function contribute(server: PluginServerContext) {
   async function open(paseo: Paseo, bot: Assistant) {
     const store = await ready;
     const { cwd, existing, state, legacy, reusable, shared } = await chatState(paseo, bot);
-    if (reusable) return reusable;
+    const strictChat = (await store.readMcp(bot.id)).revision !== 0;
+    if (reusable && !(strictChat && bot.mcpMainUnverified)) {
+      if (!bot.mcpMainUnverified && shared && bot.mcpChatWorkspaceId !== shared.id) {
+        await store.bind(bot.id, reusable.id, true, shared.id);
+      }
+      return reusable;
+    }
     if (legacy && (legacy.activeTurn || legacy.status === "running" || legacy.status === "initializing")) {
       throw new Error("ASSISTANT_BUSY");
     }
-    if (!legacy) {
+    if (!legacy && !strictChat) {
       const candidates = await listWorkspaceAgents(paseo, cwd);
       const ordered = candidates
         .filter((agent) => !agent.archivedAt && isBotMember(store, bot, agent))
@@ -415,11 +521,11 @@ export default function contribute(server: PluginServerContext) {
         if (bot.agentId && bot.agentId !== active.id) {
           const from = bot.agentId;
           await withLocalDaemon((client) => moveTasks(client, from, active.id, async () => {
-            await store.bind(bot.id, active.id);
+            await store.bind(bot.id, active.id, false);
             await clearReviewDrafts([from]);
           }));
         } else {
-          await store.bind(bot.id, active.id);
+          await store.bind(bot.id, active.id, false);
         }
         notify();
         return paseo.agents.ref(active.id);
@@ -470,11 +576,11 @@ export default function contribute(server: PluginServerContext) {
       if (bot.agentId && bot.agentId !== handle.id) {
         const from = bot.agentId;
         await withLocalDaemon((client) => moveTasks(client, from, handle.id, async () => {
-          await store.bind(bot.id, handle.id);
+          await store.bind(bot.id, handle.id, true, workspace.id);
           await clearReviewDrafts([from]);
         }));
       } else {
-        await store.bind(bot.id, handle.id);
+        await store.bind(bot.id, handle.id, true, workspace.id);
       }
       if (existing && legacy?.workspaceId) {
         if (!legacy.archivedAt) await existing.archive();
@@ -663,7 +769,7 @@ export default function contribute(server: PluginServerContext) {
       throw new Error("TASK_OPERATION_FAILED");
     })().catch(async (error) => {
       if (lifetime.signal.aborted) return;
-      console.error("Could not run queued heartbeat:", error);
+      console.error("Could not run queued heartbeat:", await redactMcpDiagnostic(botId, error instanceof Error ? error.message : ""));
       const native = error instanceof TaskRunFailedError ? error.run : undefined;
       // The RPC may time out while a native run is still progressing.
       if (native?.agentId || (submitted && !native)) return;
@@ -738,6 +844,11 @@ export default function contribute(server: PluginServerContext) {
       const profile = input.op === "confirm" ? input.profile : undefined;
       if (input.op === "confirm") {
         const draft = store.list(botId, agentId).find(({ id }) => input.id === id);
+        if (draft?.kind === "mcp.change") {
+          const agent = (await paseo.agents.ref(agentId).refresh())?.agent;
+          const owner = agent && await mcpOwner(agent);
+          if (!owner?.writable || owner.bot.id !== botId) throw new Error("REVIEW_NOT_FOUND");
+        }
         if (!draft || (profile && (draft.kind !== "bot.create" || draft.created))) throw new Error("REVIEW_NOT_FOUND");
         if (draft.kind === "bot.create" || draft.kind === "bot.edit") {
           const config = (profile ?? draft.after).agentConfig;
@@ -765,6 +876,7 @@ export default function contribute(server: PluginServerContext) {
         if (input.op !== "discard") {
           if ("skill" in result.draft || result.draft.kind === "skill.manage") notify({ id: botId, area: "skills" });
           else if (result.draft.kind === "task.change" || result.draft.kind === "hub.binding" || result.draft.kind === "event-task.change") notify({ id: botId, area: "tasks" });
+          else if (result.draft.kind === "mcp.change") notify({ id: botId, area: "mcp" });
           else if (result.targetId) notify({ id: result.targetId, area: "profile" });
           else notify();
         }
@@ -773,7 +885,9 @@ export default function contribute(server: PluginServerContext) {
         const event = input.op !== "discard" && result.draft.kind === "event-task.change" && result.draft.after
           ? await (await eventTasks).get(botId, result.draft.taskId) : undefined;
         anchor = await reviewTimeline.resolve(paseo.agents.ref(agentId), scope?.anchorId ?? input.id, {
-          id: input.id, name: reviewName(result.draft), state: input.op === "discard" && !created ? "discarded" : queued ? "queued" : "confirmed",
+          id: input.id, name: reviewName(result.draft), state: result.expired ? "expired" : input.op === "discard" && !created ? "discarded" : queued ? "queued" : "confirmed",
+          ...(result.draft.kind === "mcp.change" && { mcp: { action: result.draft.action, botName: result.draft.botName,
+            pendingReopen: input.op === "confirm" && !result.expired } }),
           ...(created && { created }),
           ...(event && { eventTask: { botId, taskId: event.id, source: event.trigger.source,
             waiting: event.trigger.source !== "paseo" && !event.receivedAt } }),
@@ -1012,6 +1126,9 @@ export default function contribute(server: PluginServerContext) {
             case "skills":
               if (input.change.action !== "list" && input.change.action !== "preview") notify({ id: input.id, hostId: input.hostId, area: "skills" });
               break;
+            case "mcp":
+              if (input.change.action !== "list") notify({ id: input.id, hostId: input.hostId, area: "mcp" });
+              break;
             case "tasks":
               if (input.change.action !== "list" && input.change.action !== "list_hub_triggers") notify({ id: input.id, hostId: input.hostId, area: "tasks" });
               break;
@@ -1076,7 +1193,25 @@ export default function contribute(server: PluginServerContext) {
             notify();
             return {};
           }
-          case "open": return openResult(paseo, bot.id, await open(paseo, bot));
+          case "mcp": {
+            const { change } = input;
+            if (change.action === "create" || change.action === "edit" || change.action === "delete") {
+              await applyMcpChange(bot.id, change);
+            } else if (change.action === "reopen") {
+              await reopenMcpChat(paseo, bot);
+            }
+            const config = await store.readMcp(bot.id);
+            return { mcpServers: config.servers, mcpStatus: await mcpChatStatus(paseo, bot, config.revision, config.servers.some(({ enabled }) => enabled)) };
+          }
+          case "open": {
+            const handle = await open(paseo, bot).catch(async (error) => {
+              if (error instanceof Error && error.message.includes("MCP_PROVIDER_UNSUPPORTED")) throw new Error("MCP_PROVIDER_UNSUPPORTED");
+              if ((await store.readMcp(bot.id)).servers.some(({ enabled }) => enabled) &&
+                  !(error instanceof Error && readableErrors.has(error.message))) throw new Error("MCP_OPEN_FAILED");
+              throw error;
+            });
+            return openResult(paseo, bot.id, handle);
+          }
           case "memory": {
             const memory = await memoriesReady;
             const change = input.change;
@@ -1204,10 +1339,115 @@ export default function contribute(server: PluginServerContext) {
   }
 
   async function requiresApproval(key: keyof z.output<typeof approvalSettings.schema>) {
-    const state = await approvals.read();
-    if (state.status !== "ready") throw new Error("APPROVAL_SETTINGS_INVALID");
-    return state.values[key];
+    const state = await approvals.read().catch(() => undefined);
+    const values = approvalSettings.schema.safeParse(state?.status === "ready" ? state.values : undefined);
+    if (!values.success) throw new Error("APPROVAL_SETTINGS_INVALID");
+    return values.data[key];
   }
+
+  async function mcpChatStatus(paseo: Paseo, bot: Assistant, revision: number, enabled: boolean): Promise<McpStatus | undefined> {
+    const session = bot.agentId && mcpSessions.get(bot.agentId);
+    if (session && session.botId === bot.id && session.applied && session.revision === revision) return "applied";
+    const agent = bot.agentId ? await paseo.agents.ref(bot.agentId).refresh().then((state) => state?.agent).catch(() => undefined) : undefined;
+    const provider = agent?.provider ?? bot.agentConfig?.provider;
+    if (enabled && provider && provider !== "codex") return "unsupported";
+    if (bot.agentId && mcpReopenFailures.has(bot.agentId)) return "failed";
+    if (revision && bot.agentId) return "pending";
+  }
+
+  async function reopenMcpChat(paseo: Paseo, bot: Assistant) {
+    if (!bot.agentId || bot.mcpMainUnverified) throw new Error("MCP_CWD_UNVERIFIED");
+    const agent = paseo.agents.ref(bot.agentId);
+    const current = (await agent.refresh())?.agent;
+    if (!current || current.archivedAt) throw new Error("AGENT_NOT_FOUND");
+    if (current.activeTurn || ["running", "initializing"].includes(current.status)) throw new Error("ASSISTANT_BUSY");
+    const reload: { staged?: McpSession } = {};
+    mcpReloading.set(agent.id, reload);
+    try {
+      const result = await agent.reload();
+      const session = reload.staged;
+      if (!result?.agent || !session ||
+          result.agent.status === "error" || session.botId !== bot.id) throw new Error("MCP_REOPEN_FAILED");
+      session.applied = true;
+      mcpSessions.set(agent.id, session);
+      mcpReopenFailures.delete(agent.id);
+    } catch (error) {
+      mcpReopenFailures.add(agent.id);
+      if (error instanceof Error && error.message.includes("MCP_PROVIDER_UNSUPPORTED")) throw new Error("MCP_PROVIDER_UNSUPPORTED");
+      throw new Error("MCP_REOPEN_FAILED");
+    } finally {
+      mcpReloading.delete(agent.id);
+      notify({ id: bot.id, area: "mcp" });
+    }
+  }
+
+  async function applyMcpChange(botId: string, change: McpChange) {
+    const store = await ready;
+    const current = await store.readMcp(botId);
+    const { config, before, after } = prepareMcpChange(current, change, randomUUID());
+    await store.writeMcp(botId, current.revision, config);
+    notify({ id: botId, area: "mcp" });
+    return { status: change.action === "delete" ? "deleted" : "saved", revision: config.revision,
+      server: mcpSummary((after ?? before)!) };
+  }
+
+  async function assertMcpUserTurn(paseo: Paseo, agentId: string) {
+    const handle = paseo.agents.ref(agentId);
+    const page = await handle.timeline.refetch({ projection: "projected", direction: "tail", limit: 1, wholeTurns: true });
+    const turnId = page.agent?.activeTurn?.turnId ?? (await handle.refresh())?.agent?.activeTurn?.turnId;
+    const turn = page.entries.filter((entry) => entry.turnId === turnId).map(({ item }) => item);
+    // A legacy heartbeat reuses the main Agent but its prompt is projected as a daemon notification.
+    if (page.error || !turnId || !turn.some((item) => item.type === "user_message") ||
+        turn.some((item) => item.type === "tool_call" && item.callId.startsWith("paseo-system:"))) {
+      throw new Error("MCP_READ_ONLY");
+    }
+  }
+
+  const privateMcpTool = defineAgentTool({
+    name: "bot_mcp",
+    description: "List or manage the current Bot's private MCP servers. Use list to obtain entry IDs and versions. For edit pass changed fields only; a changed connection requires complete fields for that transport. Only the Bot's main chat can request changes. Follow the returned status when telling the user whether a change awaits confirmation, was saved, or was deleted.",
+    input: mcpToolInput,
+    execute: ({ change, replace }, { agent, paseo }) => serialized(async () => {
+      try {
+        const owner = await mcpOwner(agent);
+        if (!owner) throw new Error("AGENT_NOT_FOUND");
+        const { bot, writable } = owner;
+        const store = await ready;
+        if (change.action === "list") {
+          const config = await store.readMcp(bot.id);
+          const pending = writable ? (await reviews).list(bot.id, agent.id).flatMap((draft) => draft.kind === "mcp.change"
+            ? [{ id: draft.id, action: draft.action, name: reviewName(draft) }] : []) : [];
+          return { structuredContent: { revision: config.revision, servers: config.servers.map(mcpSummary), pending } };
+        }
+        if (!writable) throw new Error("MCP_READ_ONLY");
+        await assertMcpUserTurn(paseo, agent.id);
+        const approval = await requiresApproval("approveMcpChanges");
+        if (!replace && !approval) return { structuredContent: await applyMcpChange(bot.id, change) };
+        const previous = replace ? (await reviews).list(bot.id, agent.id).find(({ id }) => id === replace) : undefined;
+        if (replace && previous?.kind !== "mcp.change") throw new Error("REVIEW_NOT_FOUND");
+        const createId = previous?.kind === "mcp.change" && previous.action === "create" ? previous.after?.id : randomUUID();
+        const first = await store.readMcp(bot.id);
+        prepareMcpChange(first, change, createId);
+        const target = change.action + ":" + (change.action === "create" ? createId : change.id);
+        const result = await proposeReview(paseo, bot.id, agent.id, agent.workspaceId, {
+          kind: "mcp.change", target, replace, async prepare() {
+            const latest = await store.readMcp(bot.id);
+            const entry = change.action === "create" ? undefined : latest.servers.find(({ id }) => id === change.id);
+            const rebased = change.action !== "create" && entry ? { ...change, version: entry.version } : change;
+            const { config, before, after } = prepareMcpChange(latest, rebased, createId);
+            const { name: botName } = await store.get(bot.id);
+            return { revision: String(latest.revision),
+              preview: { kind: "mcp.change", action: change.action, botName, before, after },
+              apply: () => store.writeMcp(bot.id, latest.revision, config),
+            };
+          },
+        });
+        return { structuredContent: result };
+      } catch (error) {
+        return { isError: true, text: error instanceof Error && readableErrors.has(error.message) ? error.message : "OPERATION_FAILED" };
+      }
+    }),
+  });
 
   const readMemoryTools = [
     botTool("bot_mem_ls", "Browse memory categories (preferences, facts, events, experience, rules) and L0 summaries, or list active entries under one category.",
@@ -1504,10 +1744,18 @@ export default function contribute(server: PluginServerContext) {
     const bot = (await store.list()).find((item) => request.config.cwd === store.workspace(item.id));
     if (!bot) return;
     const hostId = context?.paseo?.hosts ? await currentSelfId(context.paseo).catch(() => undefined) : undefined;
-    if (request.metadata?.[BOT_METADATA_KEY] === bot.id && (!hostId || request.metadata[BOT_HOST_METADATA_KEY] === hostId)) return;
+    let admission: string | undefined;
+    if (request.workspaceId && request.workspaceId === bot.mcpChatWorkspaceId && bot.agentId && !bot.mcpMainUnverified) {
+      const now = Date.now();
+      for (const [key, issued] of mcpChatAdmissions) if (issued.expiresAt <= now) mcpChatAdmissions.delete(key);
+      admission = randomUUID();
+      mcpChatAdmissions.set(admission, { botId: bot.id, workspaceId: request.workspaceId, expiresAt: now + 60_000 });
+    }
+    if (!admission && request.metadata?.[BOT_METADATA_KEY] === bot.id && (!hostId || request.metadata[BOT_HOST_METADATA_KEY] === hostId)) return;
     return {
       ...request,
-      metadata: { ...(request.metadata ?? {}), [BOT_METADATA_KEY]: bot.id, ...(hostId && { [BOT_HOST_METADATA_KEY]: hostId }) },
+      metadata: { ...(request.metadata ?? {}), [BOT_METADATA_KEY]: bot.id, ...(hostId && { [BOT_HOST_METADATA_KEY]: hostId }),
+        ...(admission && { [mcpChatAdmission]: admission }) },
     };
   });
   server.addHook("agent.open.before", async ({ request }, context) => {
@@ -1538,6 +1786,7 @@ export default function contribute(server: PluginServerContext) {
       const store = await ready;
       const bot = (await store.list()).find(({ id }) => id === run.botId);
       if (!bot || request.cwd !== store.workspace(bot.id)) return;
+      await attachPrivateMcp(request);
       const memory = bot.memoryEnabled ? await (await memoriesReady).buildPromptContext(bot.id, 1800) : "";
       request.tools.push(readBotSkill, ...(bot.memoryEnabled ? readMemoryTools : []));
       request.appendSystemPrompt = [...(request.appendSystemPrompt ?? []), [
@@ -1549,6 +1798,7 @@ export default function contribute(server: PluginServerContext) {
     if (request.purpose !== "interactive" || request.metadata[unverifiedHubLaunch] === true ||
         request.env?.PASEO_HUB_CONFIG_JSON !== undefined) return;
     if (typeof request.metadata?.[EXTRACTOR_METADATA_KEY] === "string") return;
+    await attachPrivateMcp(request);
     const runId = request.labels["paseo.schedule-run"];
     const store = await ready;
     const bots = await store.list();
@@ -1616,6 +1866,14 @@ export default function contribute(server: PluginServerContext) {
   }
 
   server.addHook("agent.create.after", async ({ agent }, { paseo }) => {
+    const mcpSession = mcpSessions.get(agent.id);
+    if (mcpSession) {
+      mcpSession.applied = true;
+      notify({ id: mcpSession.botId, area: "mcp" });
+    }
+    if (agent.metadata?.[mcpChatAdmission]) {
+      await paseo.agents.ref(agent.id).setMetadata({ [mcpChatAdmission]: null }).catch(() => undefined);
+    }
     const run = runners.get(agent.id);
     if (run) {
       await paseo.agents.ref(agent.id).setMetadata({ [scheduleRunKey]: run });
@@ -1647,7 +1905,7 @@ export default function contribute(server: PluginServerContext) {
           const at = run.endedAt ?? run.startedAt;
           if (run.status === "failed") {
             // A terminal run may never have reached any plugin turn hooks.
-            recovered.push({ id, agentId: agent.id, at, data: { name: run.name, state: "failed", text: run.error ?? "",
+            recovered.push({ id, agentId: agent.id, at, data: { name: run.name, state: "failed", text: await redactMcpDiagnostic(bot.id, run.error ?? ""),
               botId, scheduleId: run.scheduleId, startedAt: run.startedAt, ...(run.agentId && { runAgentId: run.agentId }) } });
             if (!run.agentId && at > pluginStartedAt) unreadLaunchFailure = true;
             continue;
@@ -1755,7 +2013,7 @@ export default function contribute(server: PluginServerContext) {
         }
       }
       const report: ScheduleReport = { id, agentId, at: new Date().toISOString(),
-        data: { name, state, text, ...(event && { hubUrl: event.url }), ...(state === "permission" && { permissionStopped: true }),
+        data: { name, state, text: state === "completed" ? text : await redactMcpDiagnostic(bot.id, text), ...(event && { hubUrl: event.url }), ...(state === "permission" && { permissionStopped: true }),
           ...(runAgentId && { runAgentId }), ...(startedAt && { startedAt }),
           ...(scheduleId && { botId: bot.id, scheduleId }) } };
       await reports.write(bot.id, [...saved, report]);
@@ -1792,7 +2050,8 @@ export default function contribute(server: PluginServerContext) {
         const runnerExists = Boolean(agent?.background && agent.metadata?.[EVENT_RUN_KEY] === run.id);
         const text = await readEventResultText(run, runnerExists ? runner.timeline : undefined);
         report = { id, agentId, at: new Date().toISOString(), data: {
-          name: null, text, state: run.result, botId: bot.id, eventTaskId: run.taskId,
+          name: null, text: run.result === "completed" ? text : await redactMcpDiagnostic(bot.id, text),
+          state: run.result, botId: bot.id, eventTaskId: run.taskId,
           ...(run.startedAt && (runnerExists || run.result !== "failed") && { startedAt: run.startedAt }),
           ...(runnerExists && { runAgentId: run.id }),
           ...(run.configUnavailable && { eventConfigUnavailable: true }),
@@ -1896,6 +2155,12 @@ export default function contribute(server: PluginServerContext) {
     notify();
   });
   server.addHook("agent.turn.after", async ({ agent, turnId, outcome }, { paseo }) => {
+    const mcpSession = mcpSessions.get(agent.id);
+    if (mcpSession && !mcpSession.applied && outcome.kind === "completed") {
+      mcpSession.applied = true;
+      mcpReopenFailures.delete(agent.id);
+      notify({ id: mcpSession.botId, area: "mcp" });
+    }
     const execution = trustedHubExecution(agent);
     if (execution) {
       const run = await hubBindings.run(agent.id, execution);
@@ -1910,8 +2175,8 @@ export default function contribute(server: PluginServerContext) {
     if (agent.metadata[EVENT_RUN_KEY] !== undefined) {
       const event = await eventRunFor(agent);
       if (event && !event.result && turnId) {
-        const failure = outcome.kind === "failed" ? shortEventError(outcome.error.message)
-          : outcome.kind === "canceled" ? shortEventError(outcome.reason) : undefined;
+        const failure = outcome.kind === "completed" ? undefined : shortEventError(await redactMcpDiagnostic(event.botId,
+          outcome.kind === "failed" ? outcome.error.message : outcome.reason));
         // The worker validates this turn against the submitted message before using it.
         await (await eventTasks).observeTurn(event.id, {
           turnId, result: outcome.kind === "completed" ? "completed" : "failed", failure,
@@ -2000,6 +2265,8 @@ export default function contribute(server: PluginServerContext) {
     }
   });
   server.addHook("agent.close.after", async ({ agent }) => {
+    mcpScheduleAgents.delete(agent.id);
+    mcpSessions.delete(agent.id);
     runners.delete(agent.id);
     scheduledStarts.delete(agent.id);
     scheduledPermissionActions.delete(agent.id);
@@ -2021,6 +2288,7 @@ export default function contribute(server: PluginServerContext) {
       },
       workspace: async (paseo, cwd) => (await ensureBotWorkspace(paseo, cwd)).id,
       config: (paseo, cwd, agent) => resolveBotConfig(paseo.providers, cwd, agent, true),
+      redactError: redactMcpDiagnostic,
       report: async ({ id }) => { await withLocalDaemon((client) => client.invokePluginRpc("personal-assistants", eventReportRpc.name, { id })); },
       notify: (id) => { notifyEventTasks(id); notify(); },
     });
